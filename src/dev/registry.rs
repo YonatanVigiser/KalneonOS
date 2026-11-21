@@ -129,15 +129,12 @@ use crate::drivers::display::TextSurface;
 use crate::drivers::input::InputHub;
 use crate::drivers::input::keyboard::KeyboardDevice;
 use crate::drivers::display::framebuffer::Framebuffer;
-use crate::interrupt::{GlobalInterruptController, LocalInterruptController};
 use crate::time::UptimeSource;
 
 use super::lease::{Access, Acquire, Exclusive, Lease, LeaseState, Shared};
 define_registry! {
     shared {
         uptime_source: dyn UptimeSource,
-        global_interrupt_controller: dyn GlobalInterruptController,
-        local_interrupt_controller: dyn LocalInterruptController,
         keyboard: dyn KeyboardDevice,
         byte_input: InputHub<u8>,
     }

@@ -2,7 +2,7 @@ use x86_64::structures::idt::{InterruptStackFrame, PageFaultErrorCode};
 
 use crate::arch::cpu::current_cpu;
 
-use super::{LocalInterruptController, LocalInterruptSource};
+use super::LocalInterruptSource;
 
 macro_rules! _interrupt_handler {
     ($handler:ident) => {{
@@ -37,7 +37,7 @@ pub fn general_handler(stack_frame: InterruptStackFrame, index: u8, error_code: 
             index, stack_frame, error_code
         );
     } else {
-        let lic = current_cpu().lapic.get().expect("No local interrupt controller");
+        let lic = current_cpu().local_interrupt_controller.get().expect("No local interrupt controller");
         lic.enter_interrupt(LocalInterruptSource(index as u32)).expect("local interrupt controller handling failed");
     }
 }

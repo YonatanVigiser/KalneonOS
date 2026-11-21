@@ -18,7 +18,7 @@ use crate::common::mutex::debug_mutex::Mutex;
 use crate::dev::lease::LeaseCell;
 use crate::dev::registry::DEVICE_REGISTRY;
 use crate::drivers::input::InputHub;
-use crate::interrupt::{GlobalInterruptController, InterruptListener};
+use crate::interrupt::{self, InterruptListener};
 use crate::interrupt::apic::isa_irq_to_gsi;
 use crate::task::executor::EXECUTOR;
 use crate::task::{Task, yield_now};
@@ -39,7 +39,7 @@ fn try_init_port(port: u16) -> Result<Uart16550<PioBackend>, ()> {
 }
 
 pub fn init() {
-    let global_interrupt_controller = DEVICE_REGISTRY.read().query::<dyn GlobalInterruptController>().get(0).expect("No GlobalInterruptController").clone();
+    let global_interrupt_controller = interrupt::get_global();
     if let Ok(com1_dev) = try_init_port(COM1_IO_PORT) {
         let source = isa_irq_to_gsi(COM1_ISA_IRQ);
         let target = global_interrupt_controller.allocate_target().unwrap();

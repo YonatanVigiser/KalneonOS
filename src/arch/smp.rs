@@ -1,15 +1,15 @@
 use crate::arch::cpu::CpuId;
-use crate::memory;
+use crate::interrupt::apic::{send_init_ipi, send_startup_ipi};
+use crate::{interrupt, memory};
 use crate::memory::frame_allocator::LOW_MEMORY_LIMIT;
 use crate::time::{KernelDuration, stall};
 use acpi::platform::{ProcessorInfo, ProcessorState};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use x2apic::lapic::{IpiAllShorthand, LocalApic};
 use x86_64::registers::control::Cr3;
 use x86_64::structures::paging::{PageSize, PageTableFlags};
 
-use super::cpu::CpuLocal;
+use super::cpu::{CpuLocal, current_cpu};
 
 pub static ACTIVE_PROCESSORS_COUNTER: AtomicUsize = AtomicUsize::new(1);
 static BSP_FINISH: AtomicBool = AtomicBool::new(false);
@@ -24,7 +24,7 @@ struct ApCoreData {
 
 
 // TODO: Add waking ACK so parrallel waking cores won't mix ApCoreData
-pub unsafe fn start(lapic: &mut LocalApic, processor_info: &ProcessorInfo) {
+pub unsafe fn start(processor_info: &ProcessorInfo) {
     let code_frame = memory::allocate_frame_below(LOW_MEMORY_LIMIT).expect("Frame allocation failed");
     memory::identity_map_frame(code_frame, PageTableFlags::PRESENT | PageTableFlags::GLOBAL);
     let dest = (code_frame.start_address().as_u64() + memory::HHDM_START) as *mut u8;
@@ -50,7 +50,7 @@ pub unsafe fn start(lapic: &mut LocalApic, processor_info: &ProcessorInfo) {
         .iter()
         .filter(|p| matches!(p.state, ProcessorState::WaitingForSipi))
     {
-        log::info!("Waking core UID: {}", core.processor_uid);
+        log::info!("Waking core with UID: {}", core.processor_uid);
         ap_core_data.cpu_local = Box::leak(Box::new(CpuLocal::new(core.processor_uid, CpuId(0))));
         let stack = memory::allocate(
             memory::bsp_stack_range().count() + 1,
@@ -65,11 +65,11 @@ pub unsafe fn start(lapic: &mut LocalApic, processor_info: &ProcessorInfo) {
         ap_core_data.stack_top_ptr = stack_top_ptr;
         let start_vector = (code_frame.start_address().as_u64() >> 12) as u8;
         unsafe {
-            lapic.send_init_ipi(core.local_apic_id);
+            send_init_ipi(core.local_apic_id);
             stall(KernelDuration::from_nanos(10_000_000));
-            lapic.send_sipi(start_vector, core.local_apic_id);
+            send_startup_ipi(start_vector, core.local_apic_id);
             stall(KernelDuration::from_nanos(1_000_000));
-            lapic.send_sipi(start_vector, core.local_apic_id);
+            send_startup_ipi(start_vector, core.local_apic_id);
         }
     }
     BSP_FINISH.store(true, Ordering::Release);
@@ -85,14 +85,15 @@ pub extern "C" fn ap_start(cpu_local: *mut CpuLocal) -> ! {
     while !BSP_FINISH.load(Ordering::Acquire) {
         core::hint::spin_loop()
     }
-    unsafe { (&mut *cpu_local).logical_id = super::cpu::CpuId(ACTIVE_PROCESSORS_COUNTER.fetch_add(1, Ordering::Relaxed)); } 
+    unsafe { (&mut *cpu_local).logical_id = super::cpu::CpuId(ACTIVE_PROCESSORS_COUNTER.fetch_add(1, Ordering::Relaxed)); }
     super::init_cpu(cpu_local);
+    interrupt::init_local();
     crate::ap_main()
 }
 
-pub unsafe fn halt(lapic: &mut LocalApic) {
-    unsafe {
-        lapic.send_nmi_all(IpiAllShorthand::AllExcludingSelf);
+pub unsafe fn halt() {
+    if let Some(ipi_sender) = current_cpu().ipi_sender.get() {
+        unsafe { ipi_sender.kill_others(); }
     }
 }
 

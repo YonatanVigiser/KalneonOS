@@ -10,7 +10,7 @@ use ps2::flags::{ControllerConfigFlags, ControllerStatusFlags, KeyboardLedFlags}
 use crate::common::mutex::debug_mutex::Mutex;
 use crate::dev::registry::DEVICE_REGISTRY;
 use crate::drivers::input::keyboard::{KEYBOARD_GLOBAL_STATE, KEYBOARD_INPUT_HUB};
-use crate::interrupt::{self, GlobalInterruptController, GlobalInterruptSource, InterruptListener};
+use crate::interrupt::{self, GlobalInterruptSource, InterruptListener};
 use crate::task::{Task, yield_now};
 use crate::task::executor::EXECUTOR;
 
@@ -99,7 +99,7 @@ impl I8042Ps2Driver {
             mouse_timeout_count: AtomicU32::new(0),
         });
 
-        let global_interrupt_controller = DEVICE_REGISTRY.read().query::<dyn GlobalInterruptController>().get(0).expect("No GlobalInterruptController").clone();
+        let global_interrupt_controller = interrupt::get_global();
         let keyboard_listener = if driver.has_keyboard && let Ok((keyboard_target, keyboard_slot)) = global_interrupt_controller.allocate_target() {
             global_interrupt_controller.route(keyboard_interrupt, keyboard_target).expect("GlobalInterruptController routeing failed!");
             global_interrupt_controller.unmask(keyboard_interrupt).expect("GlobalInterruptController unmasing error!");

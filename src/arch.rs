@@ -1,10 +1,8 @@
 use acpi::platform::ProcessorInfo;
 use spin::Once;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::Ordering;
 
 use boot::BootInfo;
-
-use crate::interrupt::LocalInterruptController;
 
 use self::cpu::CpuLocal;
 
@@ -28,19 +26,12 @@ pub fn init_cpu(cpu_local: *mut CpuLocal) {
 
 pub fn init_smp(processor_info: &ProcessorInfo) {
     log::info!("Starting SMP...");
-    let mut lapic = crate::interrupt::init_local();
-    unsafe { smp::start(&mut lapic, processor_info) };
-    crate::interrupt::register_local(lapic);
+    unsafe { smp::start(processor_info) };
 }
 
 pub unsafe fn halt_smp() {
-    static HALTING_SMP: AtomicBool = AtomicBool::new(false);
-    if cores_count() > 1 && !HALTING_SMP.swap(true, Ordering::Release) {
-        if let Some(lapic_dev) = cpu::current_cpu().lapic.get() {
-            let mut guard = unsafe { lapic_dev.get_lapic_mutex().make_guard_unchecked() };
-            let lapic = guard.get(lapic_dev.cpu_id());
-            unsafe { smp::halt(lapic) }
-        }
+    if cores_count() > 1 {
+        unsafe { smp::halt(); }
     }
 }
 

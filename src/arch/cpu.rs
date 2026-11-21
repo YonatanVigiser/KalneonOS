@@ -4,7 +4,7 @@ use core::fmt::Display;
 use alloc::sync::Arc;
 use x86_64::{VirtAddr, registers::model_specific::GsBase};
 
-use crate::interrupt::apic::LocalApicDevice;
+use crate::interrupt::{IpiSender, LocalInterruptController};
 use crate::task::TaskId;
 
 #[repr(transparent)]
@@ -22,8 +22,8 @@ pub struct CpuLocal {
     self_ptr: *const CpuLocal,
     pub logical_id: CpuId,
     pub processor_uid: u32,
-    interrupts_depth: Cell<u16>,
-    pub lapic: OnceCell<Arc<LocalApicDevice>>,
+    pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
+    pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
     pub kernel_stack_top: Cell<u64>,
     pub current_task_id: Cell<Option<TaskId>>,
 }
@@ -34,23 +34,12 @@ impl CpuLocal {
             self_ptr: core::ptr::null_mut(),
             logical_id,
             processor_uid,
-            lapic: OnceCell::new(),
-            interrupts_depth: Cell::new(0),
+            local_interrupt_controller: OnceCell::new(),
+            ipi_sender: OnceCell::new(),
             kernel_stack_top: Cell::new(0),
             current_task_id: Cell::new(None),
         }
     }
-}
-
-impl CpuLocal {
-    #[inline]
-    pub fn enter_interrupt(&self) { self.interrupts_depth.update(|v| v + 1); }
-
-    #[inline]
-    pub fn leave_interrupt(&self) { self.interrupts_depth.update(|v| v - 1); }
-
-    #[inline]
-    pub fn interrupt_depth(&self) -> u16 { self.interrupts_depth.get() }
 }
 
 pub static mut BSP_CPU_LOCAL: CpuLocal = CpuLocal::new(0, CpuId(0));
