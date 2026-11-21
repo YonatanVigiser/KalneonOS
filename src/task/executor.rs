@@ -61,15 +61,11 @@ impl Executor {
     pub fn run(&self) -> ! {
         let core_id = current_cpu().logical_id;
         let task_queue = &self.tasks_queues[core_id.0];
-        let avg = &self.average_runtimes[core_id.0];
+        let load = &self.average_runtimes[core_id.0];
         loop {
             if let Some(weak_task) = task_queue.pop() && let Some(task) = weak_task.upgrade() {
-                avg.fetch_sub(task.average_runtime_nanos(), Ordering::Relaxed);
-                let start_time = uptime();
+                load.fetch_sub(task.average_runtime_nanos(), Ordering::Relaxed);
                 self.execute_task(&task);
-                let end_time = uptime();
-                let delta_time = end_time - start_time;
-                task.record_runtime(delta_time);
             }
         }
     }
@@ -81,7 +77,10 @@ impl Executor {
         let waker: Waker = TaskWaker::new_waker(Arc::downgrade(task), core_id.0);
         let mut context = Context::from_waker(&waker);
         loop {
-            match task.poll(&mut context) {
+            let start_time = uptime();
+            let poll = task.poll(&mut context);
+            task.record_runtime(uptime() - start_time);
+            match poll {
                 Poll::Ready(()) => { task.state.store(Completed, Ordering::Release); self.tasks.lock().remove(&task.id).expect("Shouldn't panic!"); break; },
                 Poll::Pending => {
                     match task.state.compare_exchange(Running, Idle, Ordering::AcqRel, Ordering::Acquire) {
@@ -106,22 +105,20 @@ impl Executor {
 
 
     fn enqueue(&self, task: &Arc<Task>, prev_core: usize) {
-        let queue = if !task.is_pinned() {
-            let iter = self.tasks_queues.iter().zip(self.average_runtimes.iter()).map(|(queue, avg)| avg.load(Ordering::Relaxed) * queue.len() as u64).enumerate();
-            let (estimate_sum, count) = iter.clone().fold((0u64, 0u64), |(sum, count), x| (sum + x.1, count + 1));
-            let avrage_estimate = estimate_sum / count;
-            let current_estimate = self.average_runtimes[prev_core].load(Ordering::Relaxed) * self.tasks_queues[prev_core].len() as u64;
-            if current_estimate as f64 / avrage_estimate as f64 > task.affinity_threshold() {
-                CORE_SWAPS_COUNT.fetch_add(1, Ordering::Relaxed);
-                let min_core = iter.min_by_key(|(_, val)| *val).unwrap().0;
-                &self.tasks_queues[min_core]
-            } else {
-                &self.tasks_queues[prev_core]
-            }
+        let core = if task.is_pinned() {
+            prev_core
         } else {
-            &self.tasks_queues[prev_core]
+            let loads = || self.average_runtimes.iter().map(|load| load.load(Ordering::Relaxed));
+            let average = loads().sum::<u64>() / self.average_runtimes.len() as u64;
+            let current = self.average_runtimes[prev_core].load(Ordering::Relaxed);
+            if current as f64 / average as f64 > task.affinity_threshold() {
+                CORE_SWAPS_COUNT.fetch_add(1, Ordering::Relaxed);
+                loads().enumerate().min_by_key(|&(_, load)| load).unwrap().0
+            } else {
+                prev_core
+            }
         };
-        queue.push(Arc::downgrade(task)).expect("Task queue is full");
+        self.push(core, task);
     }
 
 

@@ -2,7 +2,7 @@ use crate::arch::cpu::CpuId;
 use crate::interrupt::apic::{send_init_ipi, send_startup_ipi};
 use crate::{interrupt, memory};
 use crate::memory::frame_allocator::LOW_MEMORY_LIMIT;
-use crate::time::{KernelDuration, stall};
+use crate::time::{KernelDuration, stall, uptime};
 use acpi::platform::{ProcessorInfo, ProcessorState};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -22,8 +22,8 @@ struct ApCoreData {
     _padding: u32
 }
 
+static AP_ACK: AtomicBool = AtomicBool::new(false);
 
-// TODO: Add waking ACK so parrallel waking cores won't mix ApCoreData
 pub unsafe fn start(processor_info: &ProcessorInfo) {
     let code_frame = memory::allocate_frame_below(LOW_MEMORY_LIMIT).expect("Frame allocation failed");
     memory::identity_map_frame(code_frame, PageTableFlags::PRESENT | PageTableFlags::GLOBAL);
@@ -64,12 +64,22 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
         let stack_top_ptr = stack.end.start_address().as_u64();
         ap_core_data.stack_top_ptr = stack_top_ptr;
         let start_vector = (code_frame.start_address().as_u64() >> 12) as u8;
+        AP_ACK.store(false, Ordering::Release);
         unsafe {
             send_init_ipi(core.local_apic_id);
             stall(KernelDuration::from_nanos(10_000_000));
             send_startup_ipi(start_vector, core.local_apic_id);
             stall(KernelDuration::from_nanos(1_000_000));
             send_startup_ipi(start_vector, core.local_apic_id);
+        }
+        let deadline = uptime() + KernelDuration::from_millis(100);
+        while !AP_ACK.load(Ordering::Acquire) {
+            if uptime() > deadline {
+                unsafe { send_init_ipi(core.local_apic_id); }
+                log::warn!("Core {} didn't start, parking it", core.processor_uid);
+                break;
+            }
+            core::hint::spin_loop();
         }
     }
     BSP_FINISH.store(true, Ordering::Release);
@@ -82,6 +92,7 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
 #[inline(never)]
 pub extern "C" fn ap_start(cpu_local: *mut CpuLocal) -> ! {
     crate::interrupt::disable();
+    AP_ACK.store(true, Ordering::Release);
     while !BSP_FINISH.load(Ordering::Acquire) {
         core::hint::spin_loop()
     }

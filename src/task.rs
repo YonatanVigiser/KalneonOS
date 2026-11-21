@@ -11,7 +11,7 @@ use core::{
     any::type_name_of_val, cell::UnsafeCell, future::Future, pin::Pin, sync::atomic::{AtomicU64, Ordering}, task::{Context, Poll}
 };
 
-use crate::{arch::cpu::current_cpu, task::executor::EXECUTOR, time::KernelDuration};
+use crate::{arch::cpu::current_cpu, task::executor::EXECUTOR, time::{KernelDuration, uptime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[repr(transparent)] pub struct TaskId(u64);
@@ -35,7 +35,9 @@ impl TaskId {
 
 const DEFAULT_AFFINITY_THRESHOLD_RATIO: f64 = 3.0;
 const EWMA_CONSTANT: f64 = 0.05;
-const LONG_AVERAGE_RUNTIME: KernelDuration = KernelDuration::from_micros(500);
+const LONG_POLL: KernelDuration = KernelDuration::from_micros(500);
+const LONG_POLL_WARN_INTERVAL: KernelDuration = KernelDuration::from_secs(1);
+
 
 #[atomic_enum]
 #[derive(PartialEq, Eq)]
@@ -55,7 +57,7 @@ pub struct Task {
     pinned: bool,
     affinity_threshold: f64,
     average_runtime_nanos: AtomicU64,
-    slow: AtomicBool,
+    last_long_poll_warn_nanos: AtomicU64,
 }
 
 impl Task {
@@ -68,7 +70,7 @@ impl Task {
             pinned: false,
             affinity_threshold: DEFAULT_AFFINITY_THRESHOLD_RATIO,
             average_runtime_nanos: AtomicU64::new(0),
-            slow: AtomicBool::new(false)
+            last_long_poll_warn_nanos: AtomicU64::new(0),
         }
     }
 
@@ -117,9 +119,12 @@ impl Task {
         let old_time = self.average_runtime_nanos.load(Ordering::Relaxed) as f64;
         let new_avg = (old_time * (1.0 - EWMA_CONSTANT) + runtime.as_nanos() as f64 * EWMA_CONSTANT) as u64;
         self.average_runtime_nanos.store(new_avg, Ordering::Relaxed);
-        let slow = new_avg > LONG_AVERAGE_RUNTIME.as_nanos();
-        if self.slow.swap(slow, Ordering::Relaxed) != slow && new_avg > LONG_AVERAGE_RUNTIME.as_nanos() {
-            log::warn!("Long task poll average {}: {}", self.name, new_avg);
+        if runtime > LONG_POLL {
+            let now = uptime().duration_since_epoch().as_nanos();
+            if now - self.last_long_poll_warn_nanos.load(Ordering::Relaxed) > LONG_POLL_WARN_INTERVAL.as_nanos() {
+                self.last_long_poll_warn_nanos.store(now, Ordering::Relaxed);
+                log::warn!("Long poll {}: {} micros", self.name, runtime.as_micros());
+            }
         }
     }
 }

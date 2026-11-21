@@ -34,8 +34,9 @@ pub fn uptime() -> KernelInstant {
 }
 
 pub fn stall(duration: KernelDuration) {
-    let start = uptime();
-    while uptime().checked_duration_since(start).unwrap() < duration {
+    let dev = UPTIME_DEV.get().expect("stall before time::init");
+    let start = dev.uptime();
+    while dev.uptime().checked_duration_since(start).unwrap() < duration {
         core::hint::spin_loop();
     }
 }
