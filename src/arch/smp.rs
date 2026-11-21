@@ -45,6 +45,7 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
         "L4 page table frame above 4GB phys"
     );
     ap_core_data.l4_table = cr3_value.0.start_address().as_u64() as u32 | cr3_value.1 as u32;
+    let mut started = 1;
     for core in processor_info
         .application_processors
         .iter()
@@ -73,7 +74,11 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
             send_startup_ipi(start_vector, core.local_apic_id);
         }
         let deadline = uptime() + KernelDuration::from_millis(100);
-        while !AP_ACK.load(Ordering::Acquire) {
+        loop {
+            if AP_ACK.load(Ordering::Acquire) {
+                started += 1;
+                break;
+            }
             if uptime() > deadline {
                 unsafe { send_init_ipi(core.local_apic_id); }
                 log::warn!("Core {} didn't start, parking it", core.processor_uid);
@@ -83,8 +88,7 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
         }
     }
     BSP_FINISH.store(true, Ordering::Release);
-    stall(KernelDuration::from_nanos(1_000_000));
-    let cores_count = ACTIVE_PROCESSORS_COUNTER.load(Ordering::Acquire);
+    let cores_count = started;
     log::info!("SMP: {} core(s) online", cores_count);
 }
 
