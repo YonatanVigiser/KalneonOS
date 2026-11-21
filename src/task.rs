@@ -5,8 +5,6 @@ pub mod waker;
 
 use alloc::{boxed::Box, sync::Arc};
 use atomic_enum::atomic_enum;
-#[cfg(debug_assertions)]
-use core::sync::atomic::AtomicBool;
 use core::{
     any::type_name_of_val, cell::UnsafeCell, future::Future, pin::Pin, sync::atomic::{AtomicU64, Ordering}, task::{Context, Poll}
 };

@@ -88,8 +88,10 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
         }
     }
     BSP_FINISH.store(true, Ordering::Release);
-    let cores_count = started;
-    log::info!("SMP: {} core(s) online", cores_count);
+    while ACTIVE_PROCESSORS_COUNTER.load(Ordering::Acquire) < started {
+        core::hint::spin_loop();
+    }
+    log::info!("SMP: {} core(s) online", started);
 }
 
 #[unsafe(no_mangle)]
