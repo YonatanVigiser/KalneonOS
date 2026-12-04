@@ -17,8 +17,9 @@ use crate::time::uptime;
 
 use super::mutex::debug_mutex::Mutex;
 
-pub trait LogSink: Write + Send + Sync {}
-impl<T: Write + Send + Sync> LogSink for T {}
+pub trait LogSink: Write + Send + Sync {
+    fn flush(&mut self) {}
+}
 
 pub fn init_logger() {
     LOGGER.genesis_receiver.call_once(|| LOGGER.sender.new_receiver());
@@ -68,6 +69,7 @@ impl LogSinks {
                 let _ = dev.write_str(&record);
                 count += 1;
             }
+            if count > 1 { dev.flush(); }
             if count == LOGS_RING_SIZE { done = false }
         }
         done

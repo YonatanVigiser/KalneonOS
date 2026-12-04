@@ -153,3 +153,5 @@ impl<B: Backend> Write for UartOutput<B> {
         Ok(())
     }
 }
+
+impl<B: Backend> LogSink for UartOutput<B> where Self: Send + Sync {}
