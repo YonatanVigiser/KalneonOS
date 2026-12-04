@@ -6,18 +6,13 @@ pub mod waker;
 use alloc::{boxed::Box, sync::Arc};
 use atomic_enum::atomic_enum;
 use core::{
-    cell::UnsafeCell,
-    future::Future,
-    pin::Pin,
-    sync::atomic::{AtomicU64, Ordering},
-    task::{Context, Poll},
+    any::type_name_of_val, cell::UnsafeCell, future::Future, pin::Pin, sync::atomic::{AtomicU64, Ordering}, task::{Context, Poll}
 };
 
-use crate::{arch::cpu::current_cpu, task::executor::EXECUTOR};
+use crate::{arch::cpu::current_cpu, task::executor::EXECUTOR, time::{KernelDuration, uptime}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-#[repr(transparent)]
-pub struct TaskId(u64);
+#[repr(transparent)] pub struct TaskId(u64);
 
 impl TaskId {
     pub const EMPTY: Self = Self(0);
@@ -28,7 +23,7 @@ impl TaskId {
     }
 
     pub fn current() -> Option<Self> {
-        Some(current_cpu().current_task_id?)
+        current_cpu().current_task_id.get()
     }
 
     pub const fn as_u64(&self) -> u64 {
@@ -37,8 +32,13 @@ impl TaskId {
 }
 
 const DEFAULT_AFFINITY_THRESHOLD_RATIO: f64 = 3.0;
+const EWMA_CONSTANT: f64 = 0.05;
+const LONG_POLL: KernelDuration = KernelDuration::from_micros(500);
+const LONG_POLL_WARN_INTERVAL: KernelDuration = KernelDuration::from_secs(1);
+
 
 #[atomic_enum]
+#[derive(PartialEq, Eq)]
 pub enum TaskState {
     Idle,
     Scheduled,
@@ -49,20 +49,26 @@ pub enum TaskState {
 
 pub struct Task {
     id: TaskId,
+    name: &'static str,
     state: AtomicTaskState,
     future: UnsafeCell<Pin<Box<dyn Future<Output = ()>>>>,
     pinned: bool,
     affinity_threshold: f64,
+    average_runtime_nanos: AtomicU64,
+    last_long_poll_warn_nanos: AtomicU64,
 }
 
 impl Task {
     pub fn new(future: impl Future<Output = ()> + Send + 'static) -> Self {
         Self {
             id: TaskId::new(),
+            name: type_name_of_val(&future),
             state: AtomicTaskState::new(TaskState::Idle),
             future: UnsafeCell::new(Box::pin(future)),
             pinned: false,
             affinity_threshold: DEFAULT_AFFINITY_THRESHOLD_RATIO,
+            average_runtime_nanos: AtomicU64::new(0),
+            last_long_poll_warn_nanos: AtomicU64::new(0),
         }
     }
 
@@ -80,6 +86,11 @@ impl Task {
         self
     }
 
+    pub fn with_name(mut self, name: &'static str) -> Self {
+        self.name = name;
+        self
+    }
+
     pub fn is_pinned(&self) -> bool {
         self.pinned
     }
@@ -88,10 +99,31 @@ impl Task {
         self.affinity_threshold
     }
 
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn average_runtime_nanos(&self) -> u64 {
+        self.average_runtime_nanos.load(Ordering::Relaxed)
+    }
+
     fn poll(&self, context: &mut Context) -> Poll<()> {
         (unsafe { self.future.as_mut_unchecked() })
             .as_mut()
             .poll(context)
+    }
+
+    fn record_runtime(&self, runtime: KernelDuration) {
+        let old_time = self.average_runtime_nanos.load(Ordering::Relaxed) as f64;
+        let new_avg = (old_time * (1.0 - EWMA_CONSTANT) + runtime.as_nanos() as f64 * EWMA_CONSTANT) as u64;
+        self.average_runtime_nanos.store(new_avg, Ordering::Relaxed);
+        if runtime > LONG_POLL {
+            let now = uptime().duration_since_epoch().as_nanos();
+            if now - self.last_long_poll_warn_nanos.load(Ordering::Relaxed) > LONG_POLL_WARN_INTERVAL.as_nanos() {
+                self.last_long_poll_warn_nanos.store(now, Ordering::Relaxed);
+                log::warn!("Long poll {}: {} micros", self.name, runtime.as_micros());
+            }
+        }
     }
 }
 

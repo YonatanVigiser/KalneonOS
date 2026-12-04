@@ -7,7 +7,8 @@ use alloc::vec::Vec;
 use crossbeam_queue::ArrayQueue;
 use futures_util::Stream;
 use futures_util::task::AtomicWaker;
-use spin::Mutex;
+
+use crate::common::mutex::debug_mutex::Mutex;
 
 pub mod keyboard;
 
@@ -89,7 +90,7 @@ impl<T: Clone + Send + Sync> InputHub<T> {
         Reader(sub)
     }
 
-    fn push(&self, event: T) {
+    pub fn push(&self, event: T) {
         let mut guard = self.subs.lock();
         guard.retain(|sub| {
             if let Some(sub) = sub.upgrade() {

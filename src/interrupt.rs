@@ -1,33 +1,43 @@
 pub mod apic;
 pub mod guard;
 pub mod handlers;
-pub mod mutex;
+
+use core::error::Error;
+use core::fmt::Display;
+use core::future::poll_fn;
+use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::task::{Context, Poll};
+
+use acpi::platform::InterruptModel;
+use alloc::sync::Arc;
+use alloc::vec::Vec;
+use futures_util::task::AtomicWaker;
+use spin::Once;
+
+use crate::arch::cpu::CpuId;
+use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
 
 pub const SPURIOUS_VECTOR: u8 = 0xFF;
 pub const CONTROLLER_ERROR_VECTOR: u8 = 0xFE;
 pub const TIMER_IRQ_VECTOR: u8 = 0x30;
 
+static GLOBAL_INTERRUPT_CONTROLLER: Once<Arc<dyn GlobalInterruptController>> = Once::new();
+
 pub fn init_global(interrupts_model: &InterruptModel) {
-    match interrupts_model {
-        InterruptModel::Apic(apic_info) => apic::init_global(apic_info.clone()),
-        _ => panic!("Unsupported interrupts model"),
-    };
+    GLOBAL_INTERRUPT_CONTROLLER.call_once(|| {
+        match interrupts_model {
+            InterruptModel::Apic(apic_info) => apic::init_global(apic_info.clone()),
+            _ => panic!("Unsupported interrupts model"),
+        }
+    });
 }
 
-pub fn init_local() -> LocalApic {
-    apic::init_lapic()
+pub fn get_global() -> Arc<dyn GlobalInterruptController> {
+    GLOBAL_INTERRUPT_CONTROLLER.get().expect("No GlobalInterruptController").clone()
 }
 
-pub fn register_local(lapic: LocalApic) {
-    let lapic_dev = Arc::new(LocalApicDevice::new(lapic, current_cpu().logical_id));
-    current_cpu().lapic = Some(lapic_dev.clone());
-    DEVICE_REGISTRY
-        .read()
-        .query::<dyn GlobalInterruptController>()
-        .first()
-        .expect("No GlobalInterruptController")
-        .add_local_interrupt_controller(lapic_dev.clone());
-    DEVICE_REGISTRY.write().register::<dyn LocalInterruptController>(lapic_dev);
+pub fn init_local() {
+    apic::init_local();
 }
 
 #[inline(always)]
@@ -43,7 +53,9 @@ pub fn disable() {
 #[inline(always)]
 pub fn set(enabled: bool) {
     if enabled {
-        enable()
+        enable();
+    } else {
+        disable();
     }
 }
 
@@ -52,23 +64,9 @@ pub fn are_enabled() -> bool {
     x86_64::instructions::interrupts::are_enabled()
 }
 
-use core::error::Error;
-use core::fmt::Display;
-use core::future::poll_fn;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
-use core::task::{Context, Poll};
-
-use acpi::platform::InterruptModel;
-use alloc::sync::Arc;
-use alloc::vec::Vec;
-use futures_util::task::AtomicWaker;
-use x2apic::lapic::LocalApic;
-
-use crate::arch::cpu::{CpuId, current_cpu};
-use crate::dev::registry::DEVICE_REGISTRY;
-
-use self::apic::LocalApicDevice;
-use self::mutex::InterruptSafeMutex;
+pub trait IpiSender {
+    unsafe fn kill_others(&self);
+}
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -131,7 +129,7 @@ impl InterruptSourceState {
     }
 }
 
-pub trait LocalInterruptController: Send + Sync {
+pub trait LocalInterruptController {
     fn allocate_local_source(
         &self,
     ) -> Result<(LocalInterruptSource, Arc<InterruptSlot>), LocalInterruptControllerError>;
@@ -151,7 +149,6 @@ pub trait LocalInterruptController: Send + Sync {
     fn interrupts_count(&self) -> usize;
     fn spurious_interrupts_count(&self) -> usize;
     fn cpu_id(&self) -> CpuId;
-    fn interrupt_destination_id(&self) -> usize;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,10 +238,6 @@ pub enum GlobalInterruptControllerError {
 }
 
 pub trait GlobalInterruptController: Send + Sync {
-    fn add_local_interrupt_controller(
-        &self,
-        local_interrupt_controller: Arc<dyn LocalInterruptController>,
-    );
     fn allocate_target(
         &self,
     ) -> Result<(LocalInterruptTarget, Arc<InterruptSlot>), GlobalInterruptControllerError>;

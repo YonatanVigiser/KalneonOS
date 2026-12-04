@@ -29,22 +29,22 @@ static MULTIBOOT_HEADER: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/multiboo
 #[inline(never)]
 pub extern "C" fn main(boot_magic: u32, boot_info_ptr: u32) -> ! {
     interrupt::disable();
+    arch::init_cpu(&raw mut BSP_CPU_LOCAL);
     memory::heap::init();
     common::log::init_logger();
     log::info!("Heap was initilized");
-    arch::init_cpu(0, CpuId(0));
-    drivers::init_stage1();
     let boot_info = arch::init_boot(boot_magic, boot_info_ptr);
     memory::init(&boot_info.mmap);
     let acpi = platform::acpi::init_platform_info(boot_info.rsdt_addr, boot_info.rsdt_revision);
+    drivers::init_stage1();
     interrupt::init_global(&acpi.interrupt_model);
-    drivers::init_stage2();
+    interrupt::init_local();
     let processor_info = acpi.processor_info.as_ref().expect("No processor info!");
     arch::init_smp(processor_info);
     task::executor::Executor::init(arch::cores_count());
     LOGGER.auto_flush.store(false, Ordering::Release);
-    EXECUTOR.get().unwrap().spawn(Task::new(LOGGER.log_task()));
-    drivers::init_stage3();
+    EXECUTOR.get().unwrap().spawn(Task::new(LOGGER.log_task()).with_name("Log task"));
+    drivers::init_stage2();
     ap_main();
 }
 
@@ -55,38 +55,37 @@ pub fn ap_main() -> ! {
     task::executor::EXECUTOR.wait().run()
 }
 
-pub async fn kernel_init_task() {
-    task::executor::EXECUTOR.wait().spawn(Task::new(time::timer::Timer::wake_timers()));
-}
-
 use core::fmt::Write;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use log::Log;
-use x86_64::instructions::interrupts;
-
 #[panic_handler]
 fn panic(info: &PanicInfo) -> ! {
+    interrupt::disable();
     static PANICKING: AtomicBool = AtomicBool::new(false);
     if PANICKING.swap(true, Ordering::AcqRel) { halt_loop() }
     unsafe { arch::halt_smp(); }
-    if let Some(mut panic_log_sink) = drivers::panic_log_sink() {
-        let _ = writeln!(panic_log_sink, "{info}");
-        let _ = writeln!(panic_log_sink, "--- log flush ---");
+    if let Some(mut tty) = drivers::panic_log_sink() {
+        let _ = writeln!(tty, "{info}");
+        if let Some(genesis) = LOGGER.genesis_receiver.get() {
+            let _ = writeln!(tty, "--- log replay ---");
+            let mut cursor = genesis.clone();
+            while let Some(record) = cursor.recv() {
+                let _ = tty.write_str(&record);
+            }
+        }
     }
-    LOGGER.flush();
     halt_loop()
 }
 
 use crate::task::Task;
 
-use self::arch::cpu::{CpuId, current_cpu};
+use self::arch::cpu::{BSP_CPU_LOCAL, current_cpu};
 use self::common::log::LOGGER;
 use self::task::executor::EXECUTOR;
 
 pub fn halt_loop() -> ! {
-    interrupts::disable();
+    interrupt::disable();
     loop {
         x86_64::instructions::hlt();
     }

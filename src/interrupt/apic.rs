@@ -5,22 +5,20 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicUsize, Ordering};
 use pic8259::ChainedPics;
-use spin::{Mutex, Once};
+use spin::Once;
 use x2apic::ioapic::{IoApic, IrqFlags, IrqMode, RedirectionTableEntry};
 use x2apic::lapic::{LocalApic, LocalApicBuilder, TimerDivide, TimerMode};
 use x86_64::structures::paging::PageSize;
 
 use crate::arch::cpu::{CpuId, current_cpu};
-use crate::dev::registry::{DEVICE_REGISTRY};
+use crate::common::mutex::debug_mutex::Mutex;
+use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
 use crate::interrupt::{CONTROLLER_ERROR_VECTOR, InterruptSlot, InterruptSourceState, SPURIOUS_VECTOR, TIMER_IRQ_VECTOR};
 use crate::memory::FrameSize;
 use crate::{memory::map_mmio_ptr, time::KernelDuration};
 
-use super::mutex::InterruptSafeMutex;
 use super::{
-    GlobalInterruptController, GlobalInterruptControllerError, GlobalInterruptSource,
-    LocalInterruptController, LocalInterruptControllerError, LocalInterruptSource,
-    LocalInterruptTarget,
+    GlobalInterruptController, GlobalInterruptControllerError, GlobalInterruptSource, IpiSender, LocalInterruptController, LocalInterruptControllerError, LocalInterruptSource, LocalInterruptTarget
 };
 
 const LAPIC_MMIO_SIZE: usize = 0x1000;
@@ -40,9 +38,11 @@ struct ChainedIoApics {
     iso: Vec<InterruptSourceOverride>,
 }
 
+static IOAPIC_DEV: Once<Arc<IoApicDevice>> = Once::new();
+
 struct IoApicDevice {
     device: Mutex<ChainedIoApics>,
-    local_interrupt_controllers: Mutex<Vec<Arc<dyn LocalInterruptController>>>,
+    local_interrupt_controllers: Mutex<Vec<Arc<LocalApicDevice>>>,
     bindings: Mutex<BTreeMap<GlobalInterruptSource, LocalInterruptTarget>>,
 }
 
@@ -168,7 +168,7 @@ impl ChainedIoApics {
 impl IoApicDevice {
     fn select_local_interrupt_controller(
         &self,
-    ) -> Result<Arc<dyn LocalInterruptController>, GlobalInterruptControllerError> {
+    ) -> Result<Arc<LocalApicDevice>, GlobalInterruptControllerError> {
         let lics = self.local_interrupt_controllers.lock();
         if lics.is_empty() {
             return Err(GlobalInterruptControllerError::NoLocalInterruptControllers);
@@ -183,7 +183,7 @@ impl IoApicDevice {
     fn find_routing(
         &self,
         source: GlobalInterruptSource,
-    ) -> Option<(Arc<dyn LocalInterruptController>, LocalInterruptSource)> {
+    ) -> Option<(Arc<LocalApicDevice>, LocalInterruptSource)> {
         let lock = self.bindings.lock();
         let target = lock.get(&source)?;
         self.local_interrupt_controllers
@@ -195,15 +195,6 @@ impl IoApicDevice {
 }
 
 impl GlobalInterruptController for IoApicDevice {
-    fn add_local_interrupt_controller(
-        &self,
-        local_interrupt_controller: Arc<dyn LocalInterruptController>,
-    ) {
-        self.local_interrupt_controllers
-            .lock()
-            .push(local_interrupt_controller);
-    }
-
     fn allocate_target(
         &self,
     ) -> Result<(LocalInterruptTarget, Arc<InterruptSlot>), GlobalInterruptControllerError> {
@@ -213,7 +204,7 @@ impl GlobalInterruptController for IoApicDevice {
             .map_err(|err| GlobalInterruptControllerError::LocalInterruptControllerError(err))?;
         Ok((
             LocalInterruptTarget {
-                cpu_id: local_interrupt_controller.cpu_id(),
+                cpu_id: local_interrupt_controller.cpu_id,
                 local_source,
             },
             slot,
@@ -242,10 +233,11 @@ impl GlobalInterruptController for IoApicDevice {
         }
 
         let flags = device.flags_for_gsi(source.0);
+        let target_id = self.local_interrupt_controllers.lock().iter().find(|lapic| lapic.cpu_id == target.cpu_id).map(|lapic| lapic.id).ok_or(GlobalInterruptControllerError::UnknownTarget(target.cpu_id))?;
         device.set_irq(
             source.0,
             target.local_source.0 as u8,
-            target.cpu_id.0 as u8,
+            target_id as u8,
             flags,
         );
 
@@ -257,9 +249,12 @@ impl GlobalInterruptController for IoApicDevice {
         let mut bindings = self.bindings.lock();
         let mut device = self.device.lock();
         if !device.has_gsi(source.0) { return Err(GlobalInterruptControllerError::InvalidGIS(source)) }
-        let (lic, local_source) = self.find_routing(source).ok_or(GlobalInterruptControllerError::NotRouted(source))?;
-        lic.free_local_source(local_source).map_err(|e| GlobalInterruptControllerError::LocalInterruptControllerError(e))?;
+        let target = *bindings.get(&source).ok_or(GlobalInterruptControllerError::NotRouted(source))?;
+        let lic = self.local_interrupt_controllers.lock().iter()
+            .find(|lic| lic.cpu_id == target.cpu_id).cloned()
+            .ok_or(GlobalInterruptControllerError::UnknownTarget(target.cpu_id))?;
         device.clear_irq(source.0);
+        lic.free_local_source(target.local_source)?;
         bindings.remove(&source);
         Ok(())
     }
@@ -319,7 +314,7 @@ impl GlobalInterruptController for IoApicDevice {
     }
 }
 
-pub fn init_global(info: Apic) {
+pub fn init_global(info: Apic) -> Arc<dyn GlobalInterruptController> {
     disable_pic();
     let lapic_ptr =
         map_mmio_ptr(info.local_apic_address as usize, LAPIC_MMIO_SIZE).expect("MMIO map failed");
@@ -330,14 +325,14 @@ pub fn init_global(info: Apic) {
         local_interrupt_controllers: Mutex::new(Vec::new()),
         bindings: Mutex::new(BTreeMap::new()),
     };
-    DEVICE_REGISTRY
-        .write()
-        .register::<dyn GlobalInterruptController>(Arc::new(io_apic_dev));
+    let dev = Arc::new(io_apic_dev);
+    IOAPIC_DEV.call_once(|| dev.clone());
+    dev
 }
 
 const DURATION_PER_TIMER_INTERRUPT: KernelDuration = KernelDuration::from_nanos(10_000_000);
 
-pub fn init_lapic() -> LocalApic {
+pub fn init_local() {
     let lapic_ptr = LAPIC_PTR.load(Ordering::Acquire);
     let mut lapic = LocalApicBuilder::new()
         .set_xapic_base(lapic_ptr as u64)
@@ -353,40 +348,61 @@ pub fn init_lapic() -> LocalApic {
         lapic.enable();
     }
     init_lapic_timer(&mut lapic);
-    lapic
+    let lapic_dev = Arc::new(LocalApicDevice::new(lapic));
+    let _ = BSP_LAPIC.call_once(|| lapic_dev.clone());
+    let lapic_already_set = current_cpu().local_interrupt_controller.set(lapic_dev.clone()).is_err();
+    debug_assert!(!lapic_already_set, "LAPIC device already set for: {}", current_cpu().logical_id);
+    let lapic_already_set = current_cpu().ipi_sender.set(lapic_dev.clone()).is_err();
+    debug_assert!(!lapic_already_set, "IPI sender device already set for: {}", current_cpu().logical_id);
+    IOAPIC_DEV.get().expect("No IOAPIC").local_interrupt_controllers.lock().push(lapic_dev);
 }
 
 const VECTOR_COUNT: usize = 256;
 
-pub struct SendLocalApic(LocalApic);
+use core::cell::UnsafeCell;
+use crate::interrupt::guard::InterruptGuard;
 
-unsafe impl Send for SendLocalApic {}
+pub struct PerCoreLapic {
+    lapic: UnsafeCell<LocalApic>,
+    owner: CpuId,
+}
 
-impl SendLocalApic {
-    pub fn get(&mut self, expected_cpu: CpuId) -> &mut LocalApic {
-        debug_assert_eq!(
-            current_cpu().logical_id,
-            expected_cpu,
-            "LAPIC touched from wrong core"
-        );
-        &mut self.0
+unsafe impl Send for PerCoreLapic {}
+unsafe impl Sync for PerCoreLapic {}
+
+impl PerCoreLapic {
+    fn new(lapic: LocalApic, owner: CpuId) -> Self {
+        Self { lapic: UnsafeCell::new(lapic), owner }
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut LocalApic) -> R) -> R {
+        assert_eq!(current_cpu().logical_id, self.owner, "LAPIC touched from wrong core");
+        let _guard = InterruptGuard::new();
+        f(unsafe { &mut *self.lapic.get() })
+    }
+
+    unsafe fn force(&self) -> &mut LocalApic {
+        unsafe { &mut *self.lapic.get() }
     }
 }
 
 pub struct LocalApicDevice {
-    lapic: InterruptSafeMutex<SendLocalApic>,
+    lapic: PerCoreLapic,
     slots: InterruptSafeMutex<[InterruptSourceState; VECTOR_COUNT]>,
     cpu_id: CpuId,
+    id: u32,
     interrupt_count: AtomicUsize,
     spurious_count: AtomicUsize,
 }
 
 impl LocalApicDevice {
-    pub fn new(lapic: LocalApic, cpu_id: CpuId) -> Self {
+    fn new(lapic: LocalApic) -> Self {
+        let id = unsafe { lapic.id() };
         let dev = Self {
-            lapic: InterruptSafeMutex::new(SendLocalApic(lapic)),
+            lapic: PerCoreLapic::new(lapic, current_cpu().logical_id),
             slots: InterruptSafeMutex::new([const { InterruptSourceState::Free }; VECTOR_COUNT]),
-            cpu_id,
+            cpu_id: current_cpu().logical_id,
+            id,
             interrupt_count: AtomicUsize::new(0),
             spurious_count: AtomicUsize::new(0),
         };
@@ -397,10 +413,6 @@ impl LocalApicDevice {
             dev.reserve(LocalInterruptSource(reserved_vector as u32)).unwrap();
         }
         dev
-    }
-
-    pub fn get_lapic_mutex(&self) -> &InterruptSafeMutex<SendLocalApic> {
-        &self.lapic
     }
 }
 
@@ -466,7 +478,7 @@ impl LocalInterruptController for LocalApicDevice {
             None => Err(LocalInterruptControllerError::SourceNotAllocated),
         };
 
-        unsafe { self.lapic.lock().get(self.cpu_id).end_of_interrupt() };
+        self.lapic.with(|lapic| unsafe { lapic.end_of_interrupt() });
         result
     }
 
@@ -505,9 +517,12 @@ impl LocalInterruptController for LocalApicDevice {
     fn cpu_id(&self) -> CpuId {
         self.cpu_id
     }
+}
 
-    fn interrupt_destination_id(&self) -> usize {
-        unsafe { self.lapic.lock().get(self.cpu_id).id() as usize }
+impl IpiSender for LocalApicDevice {
+    unsafe fn kill_others(&self) {
+        // Bypass lapic lock
+        unsafe { self.lapic.force().send_nmi_all(x2apic::lapic::IpiAllShorthand::AllExcludingSelf); }
     }
 }
 
@@ -555,3 +570,16 @@ static ISO: Once<Vec<InterruptSourceOverride>> = Once::new();
 pub fn isa_irq_to_gsi(isa_irq: u8) -> GlobalInterruptSource {
     ISO.get().expect("No ISO Vec registered").iter().find(|iso| iso.isa_source == isa_irq).map(|iso| GlobalInterruptSource(iso.global_system_interrupt)).unwrap_or(GlobalInterruptSource(isa_irq as u32))
 }
+
+static BSP_LAPIC: Once<Arc<LocalApicDevice>> = Once::new();
+
+pub unsafe fn send_init_ipi(apic_id: u32) {
+    let lapic = BSP_LAPIC.get().expect("BSP LAPIC not registered");
+    unsafe { lapic.lapic.with(|lapic| lapic.send_init_ipi(apic_id) )};
+}
+
+pub unsafe fn send_startup_ipi(vector: u8, apic_id: u32) {
+    let lapic = BSP_LAPIC.get().expect("BSP LAPIC not registered");
+    unsafe { lapic.lapic.with(|lapic| lapic.send_sipi(vector, apic_id) )};
+}
+
