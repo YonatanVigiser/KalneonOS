@@ -157,7 +157,13 @@ impl Write for DisplayConsole {
                 dev.scroll_up(rows);
             }
         }
-        dev.present();
         Ok(())
+    }
+}
+
+impl LogSink for DisplayConsole {
+    fn flush(&mut self) {
+        let Some(mut dev) = DEVICE_REGISTRY.read().try_acquire::<dyn TextSurface>(self.dev_id) else { return };
+        dev.present();
     }
 }
