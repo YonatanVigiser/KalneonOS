@@ -19,7 +19,7 @@ pub fn init_boot(boot_magic: u32, boot_info_ptr: u32) -> &'static BootInfo {
 }
 
 pub fn init_cpu(cpu_local: *mut CpuLocal) {
-    unsafe { gdt::load() };
+    unsafe { gdt::load(&*cpu_local) };
     unsafe { idt::load() };
     unsafe { cpu::install(cpu_local) };
 }
@@ -28,6 +28,8 @@ pub fn init_smp(processor_info: &ProcessorInfo) {
     log::info!("Starting SMP...");
     unsafe { smp::start(processor_info) };
 }
+
+//pub fn set_stack_top
 
 pub unsafe fn halt_smp() {
     if cores_count() > 1 {

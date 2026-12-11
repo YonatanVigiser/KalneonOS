@@ -1,11 +1,14 @@
-use core::cell::{Cell, OnceCell};
+use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::fmt::Display;
 
 use alloc::sync::Arc;
+use x86_64::structures::gdt::GlobalDescriptorTable;
+use x86_64::structures::tss::TaskStateSegment;
 use x86_64::{VirtAddr, registers::model_specific::GsBase};
 
 use crate::interrupt::{IpiSender, LocalInterruptController};
 use crate::task::TaskId;
+use crate::task::scheduler::context::CpuContext;
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,8 +27,11 @@ pub struct CpuLocal {
     pub processor_uid: u32,
     pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
     pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
-    pub kernel_stack_top: Cell<u64>,
+    pub kernel_stack_top: Cell<usize>,
+    pub user_context: Cell<*mut CpuContext>,
     pub current_task_id: Cell<Option<TaskId>>,
+    pub(super) gdt: UnsafeCell<GlobalDescriptorTable>,
+    pub tss: UnsafeCell<TaskStateSegment>,
 }
 
 impl CpuLocal {
@@ -38,6 +44,9 @@ impl CpuLocal {
             ipi_sender: OnceCell::new(),
             kernel_stack_top: Cell::new(0),
             current_task_id: Cell::new(None),
+            gdt: UnsafeCell::new(GlobalDescriptorTable::new()),
+            tss: UnsafeCell::new(TaskStateSegment::new()),
+            user_context: Cell::new(core::ptr::null_mut()),
         }
     }
 }
