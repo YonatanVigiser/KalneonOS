@@ -5,10 +5,16 @@ use alloc::sync::Arc;
 use x86_64::structures::gdt::GlobalDescriptorTable;
 use x86_64::structures::tss::TaskStateSegment;
 use x86_64::{VirtAddr, registers::model_specific::GsBase};
+use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags, Efer, EferFlags};
+use x86_64::registers::model_specific::{LStar, Msr, SFMask, Star};
+use x86_64::registers::rflags::RFlags;
 
 use crate::interrupt::{IpiSender, LocalInterruptController};
+use crate::memory::paging::{MSR_PAT_ENTRY, PAT_VALUE};
 use crate::task::TaskId;
-use crate::task::scheduler::context::CpuContext;
+
+use super::context::CpuContext;
+use super::gdt::{KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -28,7 +34,7 @@ pub struct CpuLocal {
     pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
     pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
     pub kernel_stack_top: Cell<usize>,
-    pub user_context: Cell<*mut CpuContext>,
+    pub user_ctx: Cell<*mut CpuContext>,
     pub current_task_id: Cell<Option<TaskId>>,
     pub(super) gdt: UnsafeCell<GlobalDescriptorTable>,
     pub tss: UnsafeCell<TaskStateSegment>,
@@ -46,7 +52,7 @@ impl CpuLocal {
             current_task_id: Cell::new(None),
             gdt: UnsafeCell::new(GlobalDescriptorTable::new()),
             tss: UnsafeCell::new(TaskStateSegment::new()),
-            user_context: Cell::new(core::ptr::null_mut()),
+            user_ctx: Cell::new(core::ptr::null_mut()),
         }
     }
 }
@@ -69,4 +75,18 @@ pub fn current_cpu() -> &'static CpuLocal {
         );
         &*ptr
     }
+}
+
+pub(super) unsafe fn init() {
+    unsafe { 
+        Cr0::write(Cr0Flags::PROTECTED_MODE_ENABLE | Cr0Flags::EMULATE_COPROCESSOR | Cr0Flags::EXTENSION_TYPE
+            | Cr0Flags::NUMERIC_ERROR | Cr0Flags::WRITE_PROTECT | Cr0Flags::PAGING);
+        Cr4::write(Cr4Flags::PHYSICAL_ADDRESS_EXTENSION | Cr4Flags::MACHINE_CHECK_EXCEPTION | Cr4Flags::PAGE_GLOBAL);
+        Efer::write(EferFlags::SYSTEM_CALL_EXTENSIONS | EferFlags::LONG_MODE_ENABLE
+            | EferFlags::LONG_MODE_ACTIVE | EferFlags::NO_EXECUTE_ENABLE);
+        Msr::new(MSR_PAT_ENTRY).write(PAT_VALUE);
+        LStar::write(VirtAddr::new(syscall_entry as *const () as u64));
+        Star::write(USER_CODE_SELECTOR, USER_DATA_SELECTOR, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR).unwrap();
+        SFMask::write(RFlags::INTERRUPT_FLAG | RFlags::DIRECTION_FLAG | RFlags::TRAP_FLAG | RFlags::ALIGNMENT_CHECK | RFlags::NESTED_TASK);
+    } // Configure CPU flags
 }

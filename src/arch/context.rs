@@ -1,0 +1,180 @@
+use core::ptr::null_mut;
+
+use x86_64::VirtAddr;
+use x86_64::registers::model_specific::{FsBase, KernelGsBase};
+use x86_64::registers::rflags::RFlags;
+use x86_64::structures::tss::TaskStateSegment;
+
+use crate::arch::cpu::CpuLocal;
+use crate::arch::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use crate::interrupt::apic::SYSCALL_VECTOR;
+use crate::interrupt::guard::InterruptGuard;
+
+use super::cpu::current_cpu;
+
+#[repr(C)]
+#[derive(Debug, Clone, Default)]
+pub struct CpuContext {
+    pub fsbase: u64,
+    pub gsbase: u64,
+    pub r15: u64,
+    pub r14: u64,
+    pub r13: u64,
+    pub r12: u64,
+    pub r11: u64,
+    pub r10: u64,
+    pub r9: u64,
+    pub r8: u64,
+    pub rbp: u64,
+    pub rdi: u64,
+    pub rsi: u64,
+    pub rdx: u64,
+    pub rcx: u64,
+    pub rbx: u64,
+    pub rax: u64,
+    pub vector: u64,
+    pub error_code: u64,
+    pub rip: u64,
+    pub cs: u64,
+    pub rflags: u64,
+    pub rsp: u64,
+    pub ss: u64,
+}
+
+impl CpuContext {
+    pub fn new_user(code_entry: VirtAddr, stack_top: VirtAddr) -> Self {
+        let mut user_ctx = CpuContext::default();
+        user_ctx.rip = code_entry.as_u64();
+        user_ctx.rsp = stack_top.as_u64();
+        user_ctx.cs = USER_CODE_SELECTOR.0 as u64;
+        user_ctx.ss = USER_DATA_SELECTOR.0 as u64;
+        user_ctx
+    }
+}
+
+const KERNEL_STACK_TOP_OFFSET: usize = core::mem::offset_of!(CpuLocal, kernel_stack_top);
+const TSS_RSP0_OFFSET: usize = core::mem::offset_of!(CpuLocal, tss) + core::mem::offset_of!(TaskStateSegment, privilege_stack_table);
+const USER_RSP_SCRATCH_OFFSET: usize = core::mem::offset_of!(CpuLocal, tss)
+    + core::mem::offset_of!(TaskStateSegment, privilege_stack_table) + 2 * 8;
+const USER_CONTEXT_OFFSET: usize = core::mem::offset_of!(CpuLocal, user_ctx);
+
+#[unsafe(naked)]
+unsafe extern "C" fn enter_user_naked(ctx: *mut CpuContext) {
+    core::arch::naked_asm!(
+        "push rbx",
+        "push rbp",
+        "push r12",
+        "push r13",
+        "push r14",
+        "push r15",
+        "mov gs:{kst}, rsp",
+        "mov gs:{rsp0}, rsp",
+        "lea rsp, [rdi + {regs}]", // The CpuContext struct
+        "pop r15",
+        "pop r14",
+        "pop r13",
+        "pop r12",
+        "pop r11",
+        "pop r10",
+        "pop r9",
+        "pop r8",
+        "pop rbp",
+        "pop rdi",
+        "pop rsi",
+        "pop rdx",
+        "pop rcx",
+        "pop rbx",
+        "pop rax",
+        "add rsp, 16", // skip vector + error_code
+        "swapgs",
+        "iretq",
+        kst = const KERNEL_STACK_TOP_OFFSET,
+        rsp0 = const TSS_RSP0_OFFSET,
+        regs = const core::mem::offset_of!(CpuContext, r15),
+    );
+}
+
+core::arch::global_asm!(
+    "interrupt_common:", // stack: vector, error, iret frame
+    "test qword ptr [rsp + 24], 3",
+    "jz save_regs",
+    "swapgs",
+    "save_regs:",
+    "push rax", "push rbx", "push rcx", "push rdx", "push rsi", "push rdi", "push rbp",
+    "push r8",  "push r9",  "push r10", "push r11", "push r12", "push r13", "push r14", "push r15",
+    "cld",
+    "mov rdi, rsp", // &mut TrapFrame
+    "call {trap}",
+    "test qword ptr [rsp + 144], 3", // CS, past 15 GPRs + vector + error
+    "jnz user_return",
+    // Back to kernel code:
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
+    "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
+    "add rsp, 16",                       // vector + error
+    "iretq",
+
+    "user_return:",
+    "mov rsi, rsp",
+    "mov rdi, gs:{ctx}",
+    "add rdi, {regs}",
+    "mov ecx, 22",
+    "rep movsq",
+    "mov rsp, gs:{kst}",
+    "pop r15", "pop r14", "pop r13", "pop r12", "pop rbp", "pop rbx",
+    "ret",
+
+    "syscall_entry:",
+    "swapgs",
+    "mov gs:{user_rsp}, rsp",
+    "mov rsp, gs:{kst}",
+    "and rsp, -16",                      // align like the CPU does for interrupts
+    "push {user_ss}",
+    "push qword ptr gs:{user_rsp}",
+    "push r11",
+    "push {user_cs}",
+    "push rcx",
+    "push 0",
+    "push {syscall_vector}",
+    "jmp save_regs",
+
+    trap = sym super::trap::trap,
+    user_rsp = const USER_RSP_SCRATCH_OFFSET,
+    ctx = const USER_CONTEXT_OFFSET,
+    kst = const KERNEL_STACK_TOP_OFFSET,
+    regs = const core::mem::offset_of!(CpuContext, r15),
+    user_ss = const USER_DATA_SELECTOR.0,
+    user_cs = const USER_CODE_SELECTOR.0,
+    syscall_vector = const SYSCALL_VECTOR,
+);
+
+pub enum UserExit {
+    Syscall,
+    Exception { vector: u8, error_code: u64 },
+    Interrupted,
+}
+
+pub unsafe fn enter_user(ctx: &mut CpuContext) -> UserExit {
+    let _irq = InterruptGuard::new();
+    ctx.rflags = sanitize_user_flags(ctx.rflags);
+    //unsafe { Cr3::write(...) };
+    FsBase::write(VirtAddr::new(ctx.fsbase));
+    KernelGsBase::write(VirtAddr::new(ctx.gsbase));
+    let ptr = &raw mut *ctx;
+    current_cpu().user_ctx.set(ptr);
+    unsafe { enter_user_naked(ptr) };
+    current_cpu().user_ctx.set(null_mut());
+    ctx.fsbase = FsBase::read().as_u64();
+    ctx.gsbase = KernelGsBase::read().as_u64();
+    match ctx.vector {
+        v if v == SYSCALL_VECTOR as u64 => UserExit::Syscall,
+        v if v < 32 => UserExit::Exception { vector: v as u8, error_code: ctx.error_code },
+        _ => UserExit::Interrupted,
+    }
+}
+
+fn sanitize_user_flags(flags: u64) -> u64 {
+    const USER_RFLAGS: RFlags = RFlags::CARRY_FLAG.union(RFlags::PARITY_FLAG).union(RFlags::AUXILIARY_CARRY_FLAG)
+        .union(RFlags::ZERO_FLAG).union(RFlags::SIGN_FLAG).union(RFlags::DIRECTION_FLAG).union(RFlags::OVERFLOW_FLAG);
+
+    (flags & USER_RFLAGS.bits()) | RFlags::INTERRUPT_FLAG.bits()
+}

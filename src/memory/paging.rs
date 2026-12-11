@@ -1,6 +1,5 @@
 use x86_64::registers::{
     control::{Cr3, Cr3Flags},
-    model_specific::{Efer, EferFlags, Msr},
 };
 use x86_64::structures::paging::{
     FrameAllocator, Mapper, Page, PageSize, PageTable, PageTableFlags as Flags, PhysFrame,
@@ -90,17 +89,11 @@ pub unsafe fn init(
     )
 }
 
-const MSR_PAT_ENTRY: u32 = 0x277;
-const PAT_VALUE: u64 = 0x0007010600070106;
+pub const MSR_PAT_ENTRY: u32 = 0x277;
+pub const PAT_VALUE: u64 = 0x0007010600070106;
 
 pub unsafe fn enable(l4_table_frame: PhysFrame) {
-    unsafe {
-        Efer::update(|flags| {
-            *flags |= EferFlags::NO_EXECUTE_ENABLE;
-        });
-        Msr::new(MSR_PAT_ENTRY).write(PAT_VALUE);
-        Cr3::write(l4_table_frame, Cr3Flags::empty());
-    }
+    unsafe { Cr3::write(l4_table_frame, Cr3Flags::empty()) }
 }
 
 unsafe fn map_section(

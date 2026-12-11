@@ -13,13 +13,19 @@ use x86_64::structures::paging::PageSize;
 use crate::arch::cpu::{CpuId, current_cpu};
 use crate::common::mutex::debug_mutex::Mutex;
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
-use crate::interrupt::{CONTROLLER_ERROR_VECTOR, InterruptSlot, InterruptSourceState, SPURIOUS_VECTOR, TIMER_IRQ_VECTOR};
 use crate::memory::FrameSize;
 use crate::{memory::map_mmio_ptr, time::KernelDuration};
 
 use super::{
-    GlobalInterruptController, GlobalInterruptControllerError, GlobalInterruptSource, IpiSender, LocalInterruptController, LocalInterruptControllerError, LocalInterruptSource, LocalInterruptTarget
+    GlobalInterruptController, GlobalInterruptControllerError, GlobalInterruptSource,
+    LocalInterruptController, LocalInterruptControllerError, LocalInterruptSource, LocalInterruptTarget,
+    InterruptSlot, InterruptSourceState, IpiSender,
 };
+
+pub const SYSCALL_VECTOR: u8 = 0x56;
+const SPURIOUS_VECTOR: u8 = 0xFF;
+const CONTROLLER_ERROR_VECTOR: u8 = 0xFE;
+const TIMER_IRQ_VECTOR: u8 = 0x30;
 
 const LAPIC_MMIO_SIZE: usize = 0x1000;
 
@@ -409,7 +415,7 @@ impl LocalApicDevice {
         for i in 0..IRQ_BASE {
             dev.reserve(LocalInterruptSource(i as u32)).unwrap();
         }
-        for reserved_vector in [TIMER_IRQ_VECTOR, SPURIOUS_VECTOR, CONTROLLER_ERROR_VECTOR] {
+        for reserved_vector in [TIMER_IRQ_VECTOR, SPURIOUS_VECTOR, CONTROLLER_ERROR_VECTOR, SYSCALL_VECTOR] {
             dev.reserve(LocalInterruptSource(reserved_vector as u32)).unwrap();
         }
         dev
