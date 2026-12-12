@@ -1,7 +1,7 @@
 use crate::arch::cpu::CpuId;
 use crate::arch::gdt::ist_stacks::IstStacks;
 use crate::interrupt::apic::{send_init_ipi, send_startup_ipi};
-use crate::memory::allocate_stack;
+use crate::memory::{allocate_stack, hhdm_ptr};
 use crate::{interrupt, memory};
 use crate::memory::frame_allocator::LOW_MEMORY_LIMIT;
 use crate::time::{KernelDuration, stall, uptime};
@@ -29,7 +29,7 @@ static AP_ACK: AtomicBool = AtomicBool::new(false);
 pub unsafe fn start(processor_info: &ProcessorInfo) {
     let code_frame = memory::allocate_frame_below(LOW_MEMORY_LIMIT).expect("Frame allocation failed");
     memory::identity_map_frame(code_frame, PageTableFlags::PRESENT | PageTableFlags::GLOBAL);
-    let dest = (code_frame.start_address().as_u64() + memory::HHDM_START) as *mut u8;
+    let dest = hhdm_ptr(code_frame.start_address());
     let copy_start = &raw const ap_init;
     let copy_end = &raw const ap_init_end;
     let copy_size = (copy_end as u64 - copy_start as u64) as usize;

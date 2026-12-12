@@ -1,4 +1,4 @@
-use crate::memory::HHDM_START;
+use crate::memory::hhdm_ptr;
 use crate::time::KernelDuration;
 use acpi::{AcpiTables, Handler, platform::AcpiPlatform};
 use core::ptr::NonNull;
@@ -30,7 +30,7 @@ impl Handler for AcpiRuntimeHandler {
         size: usize,
     ) -> acpi::PhysicalMapping<Self, T> {
         let virtual_start =
-            NonNull::new((physical_address + HHDM_START as usize) as *mut T).unwrap();
+            NonNull::new(hhdm_ptr(PhysAddr::new(physical_address as u64))).unwrap();
         acpi::PhysicalMapping {
             physical_start: physical_address,
             virtual_start,

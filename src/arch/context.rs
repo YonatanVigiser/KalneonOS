@@ -10,6 +10,8 @@ use x86_64::structures::tss::TaskStateSegment;
 use crate::arch::cpu::CpuLocal;
 use crate::arch::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 use crate::interrupt::guard::InterruptGuard;
+use crate::memory::KERNEL_ADDRESS_SPACE;
+use crate::memory::address_space::AddressSpace;
 
 use super::cpu::current_cpu;
 use super::idt::vectors::{EXCEPTION_VECTORS_RANGE, PAGE_FAULT_VECTOR, SYSCALL_VECTOR};
@@ -41,7 +43,7 @@ const USER_RSP_SCRATCH_OFFSET: usize = core::mem::offset_of!(CpuLocal, tss)
 const USER_CONTEXT_OFFSET: usize = core::mem::offset_of!(CpuLocal, user_ctx);
 
 #[unsafe(naked)]
-unsafe extern "C" fn enter_user_naked(ctx: *mut UserContext) {
+unsafe extern "C" fn enter_user_naked(ctx: *mut TrapFrame) {
     core::arch::naked_asm!(
         "push rbx",
         "push rbp",
@@ -51,7 +53,7 @@ unsafe extern "C" fn enter_user_naked(ctx: *mut UserContext) {
         "push r15",
         "mov gs:{kst}, rsp",
         "mov gs:{rsp0}, rsp",
-        "lea rsp, [rdi + {frame}]", // The FrameTrap struct
+        "mov rsp, rdi",
         "pop r15",
         "pop r14",
         "pop r13",
@@ -72,7 +74,6 @@ unsafe extern "C" fn enter_user_naked(ctx: *mut UserContext) {
         "iretq",
         kst = const KERNEL_STACK_TOP_OFFSET,
         rsp0 = const TSS_RSP0_OFFSET,
-        frame = const core::mem::offset_of!(UserContext, frame),
     );
 }
 
@@ -93,13 +94,12 @@ core::arch::global_asm!(
     // Back to kernel code:
     "pop r15", "pop r14", "pop r13", "pop r12", "pop r11", "pop r10", "pop r9", "pop r8",
     "pop rbp", "pop rdi", "pop rsi", "pop rdx", "pop rcx", "pop rbx", "pop rax",
-    "add rsp, 16",                       // vector + error
+    "add rsp, 16", // vector + error
     "iretq",
 
     "user_return:",
     "mov rsi, rsp",
     "mov rdi, gs:{ctx}",
-    "add rdi, {frame}",
     "mov ecx, {frame_qwords}",
     "rep movsq",
     "mov rsp, gs:{kst}",
@@ -125,7 +125,6 @@ core::arch::global_asm!(
     user_rsp = const USER_RSP_SCRATCH_OFFSET,
     ctx = const USER_CONTEXT_OFFSET,
     kst = const KERNEL_STACK_TOP_OFFSET,
-    frame = const core::mem::offset_of!(UserContext, frame),
     frame_qwords = const size_of::<TrapFrame>() / 8,
     user_ss = const USER_DATA_SELECTOR.0,
     user_cs = const USER_CODE_SELECTOR.0,
@@ -136,6 +135,7 @@ unsafe extern "C" {
     pub fn syscall_entry() -> !;
 }
 
+#[derive(Debug)]
 pub enum UserExit {
     Syscall,
     PageFault { address: VirtAddr, error_code: PageFaultErrorCode },
@@ -143,16 +143,16 @@ pub enum UserExit {
     Interrupted,
 }
 
-pub unsafe fn enter_user(ctx: &mut UserContext) -> UserExit {
+pub unsafe fn enter_user(ctx: &mut UserContext, address_space: &AddressSpace) -> UserExit {
     let _irq = InterruptGuard::new();
     ctx.frame.rflags = sanitize_user_flags(ctx.frame.rflags);
-    //unsafe { Cr3::write(...) };
     FsBase::write(VirtAddr::new(ctx.fsbase));
     KernelGsBase::write(VirtAddr::new(ctx.gsbase));
-    let ptr = &raw mut *ctx;
-    current_cpu().user_ctx.set(ptr);
-    unsafe { enter_user_naked(ptr) };
+    unsafe { address_space.activate(); }
+    current_cpu().user_ctx.set(&raw mut *ctx);
+    unsafe { enter_user_naked(&raw mut ctx.frame) };
     current_cpu().user_ctx.set(null_mut());
+    unsafe { KERNEL_ADDRESS_SPACE.get().unwrap().activate(); }
     ctx.fsbase = FsBase::read().as_u64();
     ctx.gsbase = KernelGsBase::read().as_u64();
     match ctx.frame.vector as u8 {

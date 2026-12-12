@@ -3,8 +3,11 @@ pub mod map;
 pub mod frame_allocator;
 pub mod vmm;
 pub mod paging;
+pub mod address_space;
 
 use map::MemoryMap;
+use spin::Once;
+use x86_64::structures::paging::FrameDeallocator;
 use x86_64::structures::paging::{
     FrameAllocator, Mapper, OffsetPageTable, Page, PageSize, PageTableFlags, PhysFrame, Size1GiB,
     Size4KiB, frame::PhysFrameRange, page::PageRange,
@@ -12,7 +15,7 @@ use x86_64::structures::paging::{
 use x86_64::{PhysAddr, VirtAddr};
 pub type FrameSize = Size4KiB;
 
-pub const HHDM_START: u64 = 0xffff_8000_0000_0000;
+const HHDM_START: u64 = 0xffff_8000_0000_0000;
 
 unsafe extern "C" {
     static __phys_start: u8;
@@ -169,6 +172,15 @@ pub fn map_mmio_ptr(ptr: usize, size: usize) -> Option<usize> {
     map_ptr(ptr, size, MMIO_FLAGS)
 }
 
+pub fn map_frame_at(page: Page, frame: PhysFrame, flags: PageTableFlags) -> Option<()> {
+    let mut mapper_guard = MAPPER.lock();
+    let mapper = mapper_guard.as_mut().expect("Mapper not init");
+    let mut fa_guard = FRAME_ALLOCATOR.lock();
+    let fa = fa_guard.as_mut().expect("Frame allocator not init");
+    unsafe { mapper.map_to(page, frame, flags, fa).ok()?.flush() };
+    Some(())
+}
+
 pub fn allocate(pages_size: usize, flags: PageTableFlags) -> Option<PageRange> {
     let mut vmm_guard = VMM.try_lock()?;
     let vmm = vmm_guard.as_mut().expect("VMM isn't init");
@@ -194,6 +206,7 @@ pub fn allocate(pages_size: usize, flags: PageTableFlags) -> Option<PageRange> {
 pub static FRAME_ALLOCATOR: InterruptSafeMutex<Option<frame_allocator::BitmapAllocator>> = InterruptSafeMutex::new(None);
 pub static VMM: InterruptSafeMutex<Option<vmm::VirtualMemoryManager>> = InterruptSafeMutex::new(None);
 pub static MAPPER: InterruptSafeMutex<Option<OffsetPageTable>> = InterruptSafeMutex::new(None);
+pub static KERNEL_ADDRESS_SPACE: Once<AddressSpace> = Once::new();
 
 pub fn allocate_frame() -> Option<PhysFrame<FrameSize>> {
     FRAME_ALLOCATOR.lock().as_mut()?.allocate_frame()
@@ -205,6 +218,10 @@ pub fn allocate_frame_below(limit: PhysFrame) -> Option<PhysFrame<FrameSize>> {
 
 pub fn allocate_frame_in(range: PhysFrameRange) -> Option<PhysFrame<FrameSize>> {
     FRAME_ALLOCATOR.lock().as_mut()?.allocate_frame_in(range)
+}
+
+pub unsafe fn deallocate_frame(frame: PhysFrame) {
+    unsafe { FRAME_ALLOCATOR.lock().as_mut().expect("Frame allocator not initilized").deallocate_frame(frame); }
 }
 
 pub fn identity_map_frame(frame: PhysFrame<FrameSize>, flags: PageTableFlags) {
@@ -241,10 +258,16 @@ pub fn unmap_page(page: Page<FrameSize>) {
         .flush();
 }
 
+/// The kernel reaches physical memory through the HHDM.
+pub fn hhdm_ptr<T>(addr: PhysAddr) -> *mut T {
+    (addr.as_u64() + HHDM_START) as *mut T
+}
+
 pub fn init(mmap: &MemoryMap) {
     let mut allocator = frame_allocator::BitmapAllocator::from_memory_map(mmap);
     log::info!("Frame allocator was initilized");
     let (mapper, l4_table_frame) = unsafe { paging::init(&mut allocator, mmap) };
+    KERNEL_ADDRESS_SPACE.call_once(|| AddressSpace { upper_page_table: l4_table_frame });
     let mut allocated_virtual_ranges = alloc::collections::VecDeque::new();
     allocated_virtual_ranges.push_back(Page::range(hhdm_range(mmap).end, kernel_range().start));
     allocated_virtual_ranges.push_back(Page::range(
@@ -255,7 +278,7 @@ pub fn init(mmap: &MemoryMap) {
     *FRAME_ALLOCATOR.lock() = Some(allocator);
     *VMM.lock() = Some(vmm);
     *MAPPER.lock() = Some(mapper);
-    unsafe { paging::enable(l4_table_frame) };
+    unsafe { KERNEL_ADDRESS_SPACE.get().unwrap().activate(); };
     log::info!("Paging was initilized");
 }
 
@@ -272,6 +295,8 @@ pub enum MemoryType {
 
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
 use crate::common::traits::Indexable;
+
+use self::address_space::AddressSpace;
 impl<S: PageSize> Indexable for PhysFrame<S> {
     fn as_index(&self) -> usize {
         (self.start_address().as_u64() / S::SIZE) as usize
