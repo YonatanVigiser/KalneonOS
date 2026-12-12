@@ -217,6 +217,19 @@ pub fn identity_map_frame(frame: PhysFrame<FrameSize>, flags: PageTableFlags) {
     }
 }
 
+const STACK_FLAGS: PageTableFlags = PageTableFlags::PRESENT
+    .union(PageTableFlags::GLOBAL)
+    .union(PageTableFlags::WRITABLE)
+    .union(PageTableFlags::NO_EXECUTE);
+
+
+/// Allocates a stack with an extra guard page below. Returns the stack top.
+pub fn allocate_stack(pages: usize) -> Option<VirtAddr> {
+    let page_range = allocate(pages + 1, STACK_FLAGS)?;
+    unmap_page(page_range.start);
+    Some(page_range.end.start_address())
+}
+
 pub fn unmap_page(page: Page<FrameSize>) {
     MAPPER
         .lock()

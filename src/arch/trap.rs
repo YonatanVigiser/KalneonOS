@@ -1,3 +1,10 @@
+use x86_64::registers::control::Cr2;
+
+use crate::interrupt::{self, LocalInterruptSource};
+use crate::arch::idt::vectors::{BREAKPOINT_EXCEPTION_VECTOR, PAGE_FAULT_VECTOR};
+
+use super::idt::vectors::{EXCEPTION_VECTORS_RANGE, SYSCALL_VECTOR};
+
 #[repr(C)]
 #[derive(Debug, Clone, Default)]
 pub struct TrapFrame {
@@ -25,8 +32,34 @@ pub struct TrapFrame {
     pub ss: u64,
 }
 
-
-pub fn trap(frame: &mut TrapFrame) {
-
+impl TrapFrame {
+    pub fn from_user(&self) -> bool {
+        self.cs & 3 == 3
+    }
 }
 
+pub extern "C" fn trap(frame: &mut TrapFrame) {
+    match frame.vector as u8 {
+        v if EXCEPTION_VECTORS_RANGE.contains(&v) => exception(frame),
+        SYSCALL_VECTOR => system_call(frame),
+        irq_vector => interrupt::dispatch_irq(LocalInterruptSource(irq_vector.into())),
+    }
+}
+
+fn system_call(frame: &TrapFrame) {
+    if !frame.from_user() {
+        panic!("System call called from kernel context!\n{:#x?}", frame);
+    }
+    // Handled by the process once enter_user returns.
+}
+
+fn exception(frame: &TrapFrame) {
+    if frame.from_user() {
+        return; // reported to the process through UserExit
+    }
+    match frame.vector as u8 {
+        BREAKPOINT_EXCEPTION_VECTOR => log::info!("Breakpoint: {:#x?}", frame),
+        PAGE_FAULT_VECTOR => panic!("Page Fault: {:#x?}", frame),
+        vector => panic!("Exception {} (error code {:#x}, cr2 {:?})\n{:#x?}", vector, frame.error_code, Cr2::read(), frame),
+    }
+}

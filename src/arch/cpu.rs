@@ -13,7 +13,7 @@ use crate::interrupt::{IpiSender, LocalInterruptController};
 use crate::memory::paging::{MSR_PAT_ENTRY, PAT_VALUE};
 use crate::task::TaskId;
 
-use super::context::CpuContext;
+use super::context::{UserContext, syscall_entry};
 use super::gdt::{KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 
 #[repr(transparent)]
@@ -34,7 +34,7 @@ pub struct CpuLocal {
     pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
     pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
     pub kernel_stack_top: Cell<usize>,
-    pub user_ctx: Cell<*mut CpuContext>,
+    pub user_ctx: Cell<*mut UserContext>,
     pub current_task_id: Cell<Option<TaskId>>,
     pub(super) gdt: UnsafeCell<GlobalDescriptorTable>,
     pub tss: UnsafeCell<TaskStateSegment>,
@@ -57,7 +57,7 @@ impl CpuLocal {
     }
 }
 
-pub static mut BSP_CPU_LOCAL: CpuLocal = CpuLocal::new(0, CpuId(0));
+pub(super) static mut BSP_CPU_LOCAL: CpuLocal = CpuLocal::new(0, CpuId(0));
 
 pub(super) unsafe fn install(local: *mut CpuLocal) {
     unsafe { (*local).self_ptr = local; }
@@ -77,6 +77,7 @@ pub fn current_cpu() -> &'static CpuLocal {
     }
 }
 
+/// Configure CPU flags
 pub(super) unsafe fn init() {
     unsafe { 
         Cr0::write(Cr0Flags::PROTECTED_MODE_ENABLE | Cr0Flags::EMULATE_COPROCESSOR | Cr0Flags::EXTENSION_TYPE
@@ -85,8 +86,8 @@ pub(super) unsafe fn init() {
         Efer::write(EferFlags::SYSTEM_CALL_EXTENSIONS | EferFlags::LONG_MODE_ENABLE
             | EferFlags::LONG_MODE_ACTIVE | EferFlags::NO_EXECUTE_ENABLE);
         Msr::new(MSR_PAT_ENTRY).write(PAT_VALUE);
-        LStar::write(VirtAddr::new(syscall_entry as *const () as u64));
+        LStar::write(VirtAddr::from_ptr(syscall_entry as *const ()));
         Star::write(USER_CODE_SELECTOR, USER_DATA_SELECTOR, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR).unwrap();
         SFMask::write(RFlags::INTERRUPT_FLAG | RFlags::DIRECTION_FLAG | RFlags::TRAP_FLAG | RFlags::ALIGNMENT_CHECK | RFlags::NESTED_TASK);
-    } // Configure CPU flags
+    }
 }

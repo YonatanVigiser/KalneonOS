@@ -59,10 +59,9 @@ pub fn are_enabled() -> bool {
     x86_64::instructions::interrupts::are_enabled()
 }
 
-#[inline(always)]
-pub fn dispatch_irq(vector: LocalInterruptSource) {
+pub fn dispatch_irq(source: LocalInterruptSource) {
     let lic = current_cpu().local_interrupt_controller.get().expect("No local interrupt controller");
-    lic.enter_interrupt(vector).expect("local interrupt controller handling failed");
+    lic.enter_interrupt(source).expect("local interrupt controller handling failed");
 }
 
 pub trait IpiSender {

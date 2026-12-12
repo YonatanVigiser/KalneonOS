@@ -11,6 +11,7 @@ use x2apic::lapic::{LocalApic, LocalApicBuilder, TimerDivide, TimerMode};
 use x86_64::structures::paging::PageSize;
 
 use crate::arch::cpu::{CpuId, current_cpu};
+use crate::arch::idt::vectors::SYSCALL_VECTOR;
 use crate::common::mutex::debug_mutex::Mutex;
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
 use crate::memory::FrameSize;
@@ -22,14 +23,12 @@ use super::{
     InterruptSlot, InterruptSourceState, IpiSender,
 };
 
-pub const SYSCALL_VECTOR: u8 = 0x56;
-const SPURIOUS_VECTOR: u8 = 0xFF;
-const CONTROLLER_ERROR_VECTOR: u8 = 0xFE;
-const TIMER_IRQ_VECTOR: u8 = 0x30;
+pub const IRQ_BASE: u8 = 0x30;
+pub const TIMER_IRQ_VECTOR: u8 = 0x30;
+pub const SPURIOUS_VECTOR: u8 = 0xFF;
+pub const CONTROLLER_ERROR_VECTOR: u8 = 0xFE;
 
 const LAPIC_MMIO_SIZE: usize = 0x1000;
-
-pub const IRQ_BASE: u8 = 0x30;
 
 static LAPIC_PTR: AtomicUsize = AtomicUsize::new(0);
 

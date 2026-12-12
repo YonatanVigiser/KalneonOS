@@ -3,8 +3,9 @@ use x86_64::{PrivilegeLevel, VirtAddr};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::structures::idt::{Entry, HandlerFunc, InterruptDescriptorTable, InterruptStackFrame};
 
-use crate::interrupt::apic::SYSCALL_VECTOR;
+use crate::arch::gdt::ist_stacks::{DOUBLE_FAULT_IST_INDEX, MACHINE_CHECK_IST_INDEX, NMI_IST_INDEX};
 
+use self::vectors::SYSCALL_VECTOR;
 
 lazy_static! {
     static ref IDT: InterruptDescriptorTable = {
@@ -13,7 +14,7 @@ lazy_static! {
         for (entry, stub) in entries_mut(&mut idt).iter_mut().zip(stubs) {
             unsafe { entry.set_handler_addr(VirtAddr::from_ptr(stub)); }
         }
-        unsafe { idt[SYSCALL_VECTOR as u8].set_handler_addr(VirtAddr::from_ptr(&stubs[SYSCALL_VECTOR as usize]))
+        unsafe { idt[SYSCALL_VECTOR].set_handler_addr(VirtAddr::from_ptr(&stubs[SYSCALL_VECTOR as usize]))
                 .set_privilege_level(PrivilegeLevel::Ring3); }
         unsafe {
             idt.double_fault.set_handler_fn(double_fault_handler).set_stack_index(DOUBLE_FAULT_IST_INDEX);
@@ -35,23 +36,20 @@ pub unsafe fn load() {
 }
 
 core::arch::global_asm!(
-    ".altmacro",
-    ".macro VECTOR_STUB n",
-    "  .balign {stub_size}",
-    "  .if !((\\n == 8) || (\\n >= 10 && \\n <= 14) || (\\n == 17) || (\\n == 21) || (\\n == 29) || (\\n == 30))",
-    "    push 0",
-    "  .endif",
-    "  push \\n",
-    "  jmp interrupt_common",
-    ".endm",
     ".balign {stub_size}",
     ".global vector_stubs",
     "vector_stubs:",
-    ".set i, 0",
+    ".set vector_index, 0",
     ".rept 256",
-    "  VECTOR_STUB %i",
-    "  .set i, i + 1",
+    "   .balign {stub_size}",
+    "   .if !((vector_index == 8) || (vector_index >= 10 && vector_index <= 14) || (vector_index == 17) || (vector_index == 21) || (vector_index == 29) || (vector_index == 30))",
+    "       push 0",
+    "   .endif",
+    "   push vector_index",
+    "   jmp interrupt_common",
+    "   .set vector_index, vector_index + 1",
     ".endr",
+    ".balign {stub_size}",
     stub_size = const STUB_SIZE,
 );
 
@@ -66,7 +64,7 @@ pub extern "x86-interrupt" fn double_fault_handler(
     error_code: u64,
 ) -> ! {
     panic!(
-        "Double Fault! Error Code: {}. Stack Frame:\n{:#?}",
+        "Double Fault! Error Code: {}. Stack Frame:\n{:#x?}",
         error_code, stack_frame
     )
 }
@@ -75,6 +73,17 @@ pub extern "x86-interrupt" fn non_maskable_handler(_stack_frame: InterruptStackF
     crate::halt_loop()
 }
 
-pub extern "x86-interrupt" fn machine_check_handler(_stack_frame: InterruptStackFrame) -> ! {
-    crate::halt_loop()
+pub extern "x86-interrupt" fn machine_check_handler(stack_frame: InterruptStackFrame) -> ! {
+    panic!("Machine Check!\n{:#x?}", stack_frame)
+}
+
+pub mod vectors {
+    use core::ops::Range;
+
+    use x86_64::structures::idt::ExceptionVector;
+
+    pub const BREAKPOINT_EXCEPTION_VECTOR: u8 = ExceptionVector::Breakpoint as u8;
+    pub const PAGE_FAULT_VECTOR: u8 = ExceptionVector::Page as u8;
+    pub const SYSCALL_VECTOR: u8 = 0x56;
+    pub const EXCEPTION_VECTORS_RANGE: Range<u8> = 0..32;
 }

@@ -1,5 +1,7 @@
 use crate::arch::cpu::CpuId;
+use crate::arch::gdt::ist_stacks::IstStacks;
 use crate::interrupt::apic::{send_init_ipi, send_startup_ipi};
+use crate::memory::allocate_stack;
 use crate::{interrupt, memory};
 use crate::memory::frame_allocator::LOW_MEMORY_LIMIT;
 use crate::time::{KernelDuration, stall, uptime};
@@ -53,17 +55,9 @@ pub unsafe fn start(processor_info: &ProcessorInfo) {
     {
         log::info!("Waking core with UID: {}", core.processor_uid);
         ap_core_data.cpu_local = Box::leak(Box::new(CpuLocal::new(core.processor_uid, CpuId(0))));
-        let stack = memory::allocate(
-            memory::bsp_stack_range().count() + 1,
-            PageTableFlags::PRESENT
-                | PageTableFlags::GLOBAL
-                | PageTableFlags::NO_EXECUTE
-                | PageTableFlags::WRITABLE,
-        )
-        .expect("Stack allocation failed");
-        memory::unmap_page(stack.start);
-        let stack_top_ptr = stack.end.start_address().as_u64();
-        ap_core_data.stack_top_ptr = stack_top_ptr;
+        ap_core_data.stack_top_ptr = allocate_stack(memory::bsp_stack_range().count()).expect("Stack allocation failed").as_u64();
+        let ist_stacks = IstStacks::allocate();
+        unsafe { ist_stacks.install_to(ap_core_data.cpu_local); }
         let start_vector = (code_frame.start_address().as_u64() >> 12) as u8;
         AP_ACK.store(false, Ordering::Release);
         unsafe {

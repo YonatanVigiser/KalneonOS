@@ -4,13 +4,14 @@ use core::sync::atomic::Ordering;
 
 use boot::BootInfo;
 
-use self::cpu::CpuLocal;
+use self::cpu::{BSP_CPU_LOCAL, CpuLocal};
+use self::gdt::ist_stacks::IstStacks;
 
 mod boot;
 pub mod cpu;
-pub mod gdt;
 pub mod context;
-mod idt;
+mod gdt;
+pub mod idt;
 mod smp;
 mod trap;
 
@@ -25,6 +26,12 @@ pub fn init_cpu(cpu_local: *mut CpuLocal) {
     unsafe { gdt::load(&*cpu_local) };
     unsafe { idt::load() };
     unsafe { cpu::install(cpu_local) };
+}
+
+pub fn init_bsp_cpu() {
+    let bsp_cpu_local = &raw mut BSP_CPU_LOCAL;
+    unsafe { IstStacks::bsp().install_to(bsp_cpu_local); }
+    init_cpu(bsp_cpu_local);
 }
 
 pub fn init_smp(processor_info: &ProcessorInfo) {

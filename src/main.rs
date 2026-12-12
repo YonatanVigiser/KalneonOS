@@ -29,7 +29,7 @@ static MULTIBOOT_HEADER: [u8; include_bytes!(concat!(env!("OUT_DIR"), "/multiboo
 #[inline(never)]
 pub extern "C" fn main(boot_magic: u32, boot_info_ptr: u32) -> ! {
     interrupt::disable();
-    arch::init_cpu(&raw mut BSP_CPU_LOCAL);
+    arch::init_bsp_cpu();
     memory::heap::init();
     common::log::init_logger();
     log::info!("Heap was initilized");
@@ -80,7 +80,7 @@ fn panic(info: &PanicInfo) -> ! {
 
 use crate::task::Task;
 
-use self::arch::cpu::{BSP_CPU_LOCAL, current_cpu};
+use self::arch::cpu::current_cpu;
 use self::common::log::LOGGER;
 use self::task::executor::EXECUTOR;
 
