@@ -40,7 +40,7 @@ const KERNEL_STACK_TOP_OFFSET: usize = core::mem::offset_of!(CpuLocal, kernel_st
 const TSS_RSP0_OFFSET: usize = core::mem::offset_of!(CpuLocal, tss) + core::mem::offset_of!(TaskStateSegment, privilege_stack_table);
 const USER_RSP_SCRATCH_OFFSET: usize = core::mem::offset_of!(CpuLocal, tss)
     + core::mem::offset_of!(TaskStateSegment, privilege_stack_table) + 2 * 8;
-const USER_CONTEXT_OFFSET: usize = core::mem::offset_of!(CpuLocal, user_ctx);
+const USER_FRAME_OFFSET: usize = core::mem::offset_of!(CpuLocal, user_frame);
 
 #[unsafe(naked)]
 unsafe extern "C" fn enter_user_naked(ctx: *mut TrapFrame) {
@@ -99,7 +99,7 @@ core::arch::global_asm!(
 
     "user_return:",
     "mov rsi, rsp",
-    "mov rdi, gs:{ctx}",
+    "mov rdi, gs:{frame}",
     "mov ecx, {frame_qwords}",
     "rep movsq",
     "mov rsp, gs:{kst}",
@@ -123,7 +123,7 @@ core::arch::global_asm!(
 
     trap = sym super::trap::trap,
     user_rsp = const USER_RSP_SCRATCH_OFFSET,
-    ctx = const USER_CONTEXT_OFFSET,
+    frame = const USER_FRAME_OFFSET,
     kst = const KERNEL_STACK_TOP_OFFSET,
     frame_qwords = const size_of::<TrapFrame>() / 8,
     user_ss = const USER_DATA_SELECTOR.0,
@@ -149,9 +149,10 @@ pub unsafe fn enter_user(ctx: &mut UserContext, address_space: &AddressSpace) ->
     FsBase::write(VirtAddr::new(ctx.fsbase));
     KernelGsBase::write(VirtAddr::new(ctx.gsbase));
     unsafe { address_space.activate(); }
-    current_cpu().user_ctx.set(&raw mut *ctx);
-    unsafe { enter_user_naked(&raw mut ctx.frame) };
-    current_cpu().user_ctx.set(null_mut());
+    let frame_ptr = &raw mut ctx.frame;
+    current_cpu().user_frame.set(frame_ptr);
+    unsafe { enter_user_naked(frame_ptr) };
+    current_cpu().user_frame.set(null_mut());
     unsafe { KERNEL_ADDRESS_SPACE.get().unwrap().activate(); }
     ctx.fsbase = FsBase::read().as_u64();
     ctx.gsbase = KernelGsBase::read().as_u64();

@@ -13,8 +13,9 @@ use crate::interrupt::{IpiSender, LocalInterruptController};
 use crate::memory::paging::{MSR_PAT_ENTRY, PAT_VALUE};
 use crate::task::TaskId;
 
-use super::context::{UserContext, syscall_entry};
+use super::context::syscall_entry;
 use super::gdt::{KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use super::trap::TrapFrame;
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -34,7 +35,7 @@ pub struct CpuLocal {
     pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
     pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
     pub kernel_stack_top: Cell<usize>,
-    pub user_ctx: Cell<*mut UserContext>,
+    pub user_frame: Cell<*mut TrapFrame>,
     pub current_task_id: Cell<Option<TaskId>>,
     pub(super) gdt: UnsafeCell<GlobalDescriptorTable>,
     pub tss: UnsafeCell<TaskStateSegment>,
@@ -52,7 +53,7 @@ impl CpuLocal {
             current_task_id: Cell::new(None),
             gdt: UnsafeCell::new(GlobalDescriptorTable::new()),
             tss: UnsafeCell::new(TaskStateSegment::new()),
-            user_ctx: Cell::new(core::ptr::null_mut()),
+            user_frame: Cell::new(core::ptr::null_mut()),
         }
     }
 }
