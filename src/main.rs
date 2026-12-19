@@ -53,8 +53,8 @@ pub fn ap_main() -> ! {
     interrupt::enable();
     log::info!("Hello from core {}", current_cpu().logical_id);
     let executor = EXECUTOR.wait();
-    let listener = local_controller().unwrap().timer_slot().listen();
-    executor.spawn_in(Task::new(expire_timers(listener)).pin().with_name("Timers Waker"), current_cpu().logical_id);
+    let timer_listner = local_controller().timer_slot().listen();
+    executor.spawn_in(Task::new(expire_timers(timer_listner)).pin().with_name("Timers Waker"), current_cpu().logical_id);
     executor.run()
 }
 
