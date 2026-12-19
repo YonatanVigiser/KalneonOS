@@ -57,8 +57,7 @@ pub async fn expire_timers(mut listener: InterruptListener) {
     loop {
         listener.wait().await;
         let mut timers = current_cpu().timers.borrow_mut();
-        let now = uptime();
-        while timers.peek().is_some_and(|Reverse(t)| t.deadline <= now) {
+        while timers.peek().is_some_and(|Reverse(t)| t.expired()) {
             timers.pop().unwrap().0.waker.wake();
         }
         local_controller().set_timer_deadline(timers.peek().map(|Reverse(t)| t.deadline));
