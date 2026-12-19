@@ -6,6 +6,7 @@ use crate::memory::deallocate_frame;
 
 use super::{KERNEL_ADDRESS_SPACE, allocate_frame, hhdm_ptr};
 
+#[derive(Debug)]
 pub struct AddressSpace {
     pub(super) upper_page_table: PhysFrame,
 }
