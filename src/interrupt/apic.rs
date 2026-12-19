@@ -15,6 +15,7 @@ use crate::arch::idt::vectors::SYSCALL_VECTOR;
 use crate::common::mutex::debug_mutex::Mutex;
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
 use crate::memory::FrameSize;
+use crate::time::{KernelInstant, uptime};
 use crate::{memory::map_mmio_ptr, time::KernelDuration};
 
 use super::{
@@ -335,7 +336,7 @@ pub fn init_global(info: Apic) -> Arc<dyn GlobalInterruptController> {
     dev
 }
 
-const DURATION_PER_TIMER_INTERRUPT: KernelDuration = KernelDuration::from_micros(300);
+const CALIBRATION_DURATION: KernelDuration = KernelDuration::from_millis(10);
 
 pub fn init_local() {
     let lapic_ptr = LAPIC_PTR.load(Ordering::Acquire);
@@ -352,7 +353,6 @@ pub fn init_local() {
     unsafe {
         lapic.enable();
     }
-    init_lapic_timer(&mut lapic);
     let lapic_dev = Arc::new(LocalApicDevice::new(lapic));
     let _ = BSP_LAPIC.call_once(|| lapic_dev.clone());
     let lapic_already_set = current_cpu().local_interrupt_controller.set(lapic_dev.clone()).is_err();
@@ -396,18 +396,21 @@ pub struct LocalApicDevice {
     slots: InterruptSafeMutex<[InterruptSourceState; VECTOR_COUNT]>,
     cpu_id: CpuId,
     id: u32,
+    timer_calibration_ticks: u64,
     interrupt_count: AtomicUsize,
     spurious_count: AtomicUsize,
 }
 
 impl LocalApicDevice {
-    fn new(lapic: LocalApic) -> Self {
+    fn new(mut lapic: LocalApic) -> Self {
+        let timer_calibration_ticks = init_lapic_timer(&mut lapic);
         let id = unsafe { lapic.id() };
         let dev = Self {
             lapic: PerCoreLapic::new(lapic, current_cpu().logical_id),
             slots: InterruptSafeMutex::new([const { InterruptSourceState::Free }; VECTOR_COUNT]),
             cpu_id: current_cpu().logical_id,
             id,
+            timer_calibration_ticks,
             interrupt_count: AtomicUsize::new(0),
             spurious_count: AtomicUsize::new(0),
         };
@@ -487,6 +490,17 @@ impl LocalInterruptController for LocalApicDevice {
         result
     }
 
+    fn set_timer_deadline(&self, deadline: Option<KernelInstant>) {
+        let ticks = deadline.map_or(0, |deadline| {
+            let remaining = deadline.checked_duration_since(uptime()).map_or(0, |d| d.as_nanos());
+            remaining
+                .saturating_mul(self.timer_calibration_ticks)
+                .div_ceil(CALIBRATION_DURATION.as_nanos())
+                .clamp(1, u32::MAX as u64) as u32
+        });
+        self.lapic.with(|lapic| unsafe { lapic.set_timer_initial(ticks) });
+    }
+
     fn enter_spurious_interrupt(&self) {
         self.spurious_count.fetch_add(1, Ordering::Relaxed);
     }
@@ -505,6 +519,10 @@ impl LocalInterruptController for LocalApicDevice {
 
     fn unmask(&self, _source: LocalInterruptSource) -> Result<(), LocalInterruptControllerError> {
         Err(LocalInterruptControllerError::MaskingNotSupported)
+    }
+
+    fn timer_slot(&self) -> Arc<InterruptSlot> {
+        self.slot(LocalInterruptSource(TIMER_IRQ_VECTOR.into())).unwrap()
     }
 
     fn interrupts_count(&self) -> usize {
@@ -531,24 +549,27 @@ impl IpiSender for LocalApicDevice {
     }
 }
 
-fn init_lapic_timer(lapic: &mut LocalApic) {
-    const CALIBRATION_ITERATION_COUNT: u32 = 5;
+fn init_lapic_timer(lapic: &mut LocalApic) -> u64 {
+    const CALIBRATION_ITERATION_COUNT: u32 = 3;
     let mut ticks_sum = 0;
+    let mut elapsed_nanos = 0;
     unsafe {
+        lapic.set_timer_divide(TimerDivide::Div1);
         lapic.enable_timer();
     }
     for _ in 0..CALIBRATION_ITERATION_COUNT {
+        let start = uptime();
         unsafe {
             lapic.set_timer_initial(u32::MAX);
         }
-        crate::time::stall(DURATION_PER_TIMER_INTERRUPT);
-        ticks_sum += u32::MAX - unsafe { lapic.timer_current() };
+        crate::time::stall(CALIBRATION_DURATION);
+        ticks_sum += (u32::MAX - unsafe { lapic.timer_current() }) as u64;
+        elapsed_nanos += (uptime() - start).as_nanos();
     }
-    let tick_avg = ticks_sum / CALIBRATION_ITERATION_COUNT;
     unsafe {
-        lapic.set_timer_mode(TimerMode::Periodic);
-        lapic.set_timer_initial(tick_avg);
+        lapic.set_timer_initial(0);
     }
+    ticks_sum * CALIBRATION_DURATION.as_nanos() / elapsed_nanos
 }
 
 fn disable_pic() {

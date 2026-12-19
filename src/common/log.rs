@@ -69,7 +69,7 @@ impl LogSinks {
                 let _ = dev.write_str(&record);
                 count += 1;
             }
-            if count > 1 { dev.flush(); }
+            if count > 0 { dev.flush(); }
             if count == LOGS_RING_SIZE { done = false }
         }
         done

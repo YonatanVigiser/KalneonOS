@@ -15,6 +15,7 @@ use spin::Once;
 
 use crate::arch::cpu::{CpuId, current_cpu};
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
+use crate::time::KernelInstant;
 
 static GLOBAL_INTERRUPT_CONTROLLER: Once<Arc<dyn GlobalInterruptController>> = Once::new();
 
@@ -59,9 +60,12 @@ pub fn are_enabled() -> bool {
     x86_64::instructions::interrupts::are_enabled()
 }
 
+pub fn local_controller() -> &'static dyn LocalInterruptController {
+    &**current_cpu().local_interrupt_controller.get().expect("LocalInterruptController not init")
+}
+
 pub fn dispatch_irq(source: LocalInterruptSource) {
-    let lic = current_cpu().local_interrupt_controller.get().expect("No local interrupt controller");
-    lic.enter_interrupt(source).expect("local interrupt controller handling failed");
+    local_controller().enter_interrupt(source).expect("local interrupt controller handling failed");
 }
 
 pub trait IpiSender {
@@ -143,8 +147,10 @@ pub trait LocalInterruptController {
         source: LocalInterruptSource,
     ) -> Result<(), LocalInterruptControllerError>;
     fn enter_spurious_interrupt(&self);
+    fn set_timer_deadline(&self, deadline: Option<KernelInstant>);
     fn mask(&self, source: LocalInterruptSource) -> Result<(), LocalInterruptControllerError>;
     fn unmask(&self, source: LocalInterruptSource) -> Result<(), LocalInterruptControllerError>;
+    fn timer_slot(&self) -> Arc<InterruptSlot>;
     fn can_mask(&self, source: LocalInterruptSource) -> bool;
     fn interrupts_count(&self) -> usize;
     fn spurious_interrupts_count(&self) -> usize;

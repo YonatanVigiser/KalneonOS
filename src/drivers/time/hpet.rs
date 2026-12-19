@@ -27,17 +27,12 @@ impl HpetDriver {
         if self.supports_u64 {
             self.hpet.main_counter_value()
         } else {
-            let current = self.hpet.main_counter_value() & (u32::MAX as u64);
-            loop {
-                let last = self.last_tick.load(Ordering::Acquire);
-                let last_low = last & (u32::MAX as u64);
-                let widened = (last & !(u32::MAX as u64)) + current + if current < last_low { 1u64 << 32 } else { 0 };
-
-                match self.last_tick.compare_exchange_weak(last, widened, Ordering::AcqRel, Ordering::Acquire) {
-                    Ok(_) => return widened,
-                    Err(_) => continue,
-                }
-            }
+            let last = self.last_tick.load(Ordering::Acquire);
+            let current = self.hpet.main_counter_value() as u32;
+            let now = last + current.wrapping_sub(last as u32) as u64;
+            self.last_tick.fetch_max(now, Ordering::AcqRel); // To prevent another core from moving
+                                                             // last tick backwards
+            now
         }
     }
 
