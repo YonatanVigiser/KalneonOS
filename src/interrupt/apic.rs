@@ -335,7 +335,7 @@ pub fn init_global(info: Apic) -> Arc<dyn GlobalInterruptController> {
     dev
 }
 
-const DURATION_PER_TIMER_INTERRUPT: KernelDuration = KernelDuration::from_nanos(10_000_000);
+const DURATION_PER_TIMER_INTERRUPT: KernelDuration = KernelDuration::from_micros(300);
 
 pub fn init_local() {
     let lapic_ptr = LAPIC_PTR.load(Ordering::Acquire);
