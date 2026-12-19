@@ -48,7 +48,7 @@ impl Timer {
         let is_earliest = timers.peek().is_none_or(|Reverse(t)| deadline < t.deadline);
         timers.push(Reverse(self));
         if is_earliest {
-            local_controller().unwrap().set_deadline(Some(deadline));
+            local_controller().set_timer_deadline(Some(deadline));
         }
     }
 }
@@ -61,6 +61,6 @@ pub async fn expire_timers(mut listener: InterruptListener) {
         while timers.peek().is_some_and(|Reverse(t)| t.deadline <= now) {
             timers.pop().unwrap().0.waker.wake();
         }
-        local_controller().unwrap().set_deadline(timers.peek().map(|Reverse(t)| t.deadline));
+        local_controller().set_timer_deadline(timers.peek().map(|Reverse(t)| t.deadline));
     }
 }

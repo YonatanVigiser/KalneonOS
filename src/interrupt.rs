@@ -60,12 +60,12 @@ pub fn are_enabled() -> bool {
     x86_64::instructions::interrupts::are_enabled()
 }
 
-pub fn local_controller() -> Option<Arc<dyn LocalInterruptController>> {
-    current_cpu().local_interrupt_controller.get().cloned()
+pub fn local_controller() -> &'static dyn LocalInterruptController {
+    &**current_cpu().local_interrupt_controller.get().expect("LocalInterruptController not init")
 }
 
 pub fn dispatch_irq(source: LocalInterruptSource) {
-    local_controller().expect("LocalInterruptController not init").enter_interrupt(source).expect("local interrupt controller handling failed");
+    local_controller().enter_interrupt(source).expect("local interrupt controller handling failed");
 }
 
 pub trait IpiSender {
@@ -147,7 +147,7 @@ pub trait LocalInterruptController {
         source: LocalInterruptSource,
     ) -> Result<(), LocalInterruptControllerError>;
     fn enter_spurious_interrupt(&self);
-    fn set_deadline(&self, deadline: Option<KernelInstant>);
+    fn set_timer_deadline(&self, deadline: Option<KernelInstant>);
     fn mask(&self, source: LocalInterruptSource) -> Result<(), LocalInterruptControllerError>;
     fn unmask(&self, source: LocalInterruptSource) -> Result<(), LocalInterruptControllerError>;
     fn timer_slot(&self) -> Arc<InterruptSlot>;

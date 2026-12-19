@@ -490,7 +490,7 @@ impl LocalInterruptController for LocalApicDevice {
         result
     }
 
-    fn set_deadline(&self, deadline: Option<KernelInstant>) {
+    fn set_timer_deadline(&self, deadline: Option<KernelInstant>) {
         let ticks = deadline.map_or(0, |deadline| {
             let remaining = deadline.checked_duration_since(uptime()).map_or(0, |d| d.as_nanos());
             remaining
