@@ -26,13 +26,19 @@ impl Future for UserTask {
                     return Poll::Pending;
                 },
                 UserExit::PageFault { address, error_code } => {
-                    log::warn!("Page fault for user task: {:#x} named {}, at address: {:#x}, with error code: {:#x}.\nTask Terminated. {:#x?}",
-                        current_task_id.0, EXECUTOR.get().unwrap().get_task(current_task_id).unwrap().name, address.as_u64(), error_code, self_ref.ctx);
+                    let name = EXECUTOR.get().unwrap().get_task(current_task_id).unwrap().name;
+                    let frame = &self_ref.ctx.frame;
+                    log::warn!("Page fault in user task {:#x} ({}): address {:#x}, rip {:#x}, rsp {:#x}, error {:#x}. Task terminated",
+                        current_task_id.0, name, address.as_u64(), frame.rip, frame.rsp, error_code);
+                    log::warn!("Registers: {:x?}", frame);
                     return Poll::Ready(());
                 },
                 UserExit::Exception { vector, error_code } => {
-                    log::warn!("Exception {:#x} for user task: {:#x} named {}, at address: {:#x}, with error code: {:#x}.\nTask Terminated. {:#x?}",
-                        vector, current_task_id.0, EXECUTOR.get().unwrap().get_task(current_task_id).unwrap().name, self_ref.ctx.frame.rip, error_code, self_ref.ctx);
+                    let name = EXECUTOR.get().unwrap().get_task(current_task_id).unwrap().name;
+                    let frame = &self_ref.ctx.frame;
+                    log::warn!("Exception {:#x} in user task {:#x} ({}): rip {:#x}, rsp {:#x}, error {:#x}. Task terminated",
+                        vector, current_task_id.0, name, frame.rip, frame.rsp, error_code);
+                    log::warn!("Registers: {:x?}", frame);
                     return Poll::Ready(());
                 }
             }

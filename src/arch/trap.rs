@@ -58,8 +58,8 @@ fn exception(frame: &TrapFrame) {
         return; // reported to the process through UserExit
     }
     match frame.vector as u8 {
-        BREAKPOINT_EXCEPTION_VECTOR => log::info!("Breakpoint: {:#x?}", frame),
-        PAGE_FAULT_VECTOR => panic!("Page Fault: {:#x?}", frame),
-        vector => panic!("Exception {} (error code {:#x}, cr2 {:?})\n{:#x?}", vector, frame.error_code, Cr2::read(), frame),
+        BREAKPOINT_EXCEPTION_VECTOR => log::info!("Breakpoint: {:x?}", frame),
+        PAGE_FAULT_VECTOR => panic!("Page Fault at {:?}\n{:x?}", Cr2::read(), frame),
+        vector => panic!("Exception {} (error code {:#x})\n{:x?}", vector, frame.error_code, frame),
     }
 }

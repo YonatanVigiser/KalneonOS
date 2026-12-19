@@ -1,4 +1,6 @@
 use lazy_static::lazy_static;
+use x86_64::registers::model_specific::GsBase;
+use x86_64::registers::segmentation::GS;
 use x86_64::{PrivilegeLevel, VirtAddr};
 use x86_64::instructions::interrupts::without_interrupts;
 use x86_64::structures::idt::{Entry, HandlerFunc, InterruptDescriptorTable, InterruptStackFrame};
@@ -63,6 +65,7 @@ pub extern "x86-interrupt" fn double_fault_handler(
     stack_frame: InterruptStackFrame,
     error_code: u64,
 ) -> ! {
+    ensure_kernel_gs();
     panic!(
         "Double Fault! Error Code: {}. Stack Frame:\n{:#x?}",
         error_code, stack_frame
@@ -74,7 +77,14 @@ pub extern "x86-interrupt" fn non_maskable_handler(_stack_frame: InterruptStackF
 }
 
 pub extern "x86-interrupt" fn machine_check_handler(stack_frame: InterruptStackFrame) -> ! {
+    ensure_kernel_gs();
     panic!("Machine Check!\n{:#x?}", stack_frame)
+}
+
+fn ensure_kernel_gs() {
+    if (GsBase::read().as_u64() as i64) >= 0 {
+        unsafe { GS::swap() };
+    }
 }
 
 pub mod vectors {

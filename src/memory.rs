@@ -172,15 +172,6 @@ pub fn map_mmio_ptr(ptr: usize, size: usize) -> Option<usize> {
     map_ptr(ptr, size, MMIO_FLAGS)
 }
 
-pub fn map_frame_at(page: Page, frame: PhysFrame, flags: PageTableFlags) -> Option<()> {
-    let mut mapper_guard = MAPPER.lock();
-    let mapper = mapper_guard.as_mut().expect("Mapper not init");
-    let mut fa_guard = FRAME_ALLOCATOR.lock();
-    let fa = fa_guard.as_mut().expect("Frame allocator not init");
-    unsafe { mapper.map_to(page, frame, flags, fa).ok()?.flush() };
-    Some(())
-}
-
 pub fn allocate(pages_size: usize, flags: PageTableFlags) -> Option<PageRange> {
     let mut vmm_guard = VMM.try_lock()?;
     let vmm = vmm_guard.as_mut().expect("VMM isn't init");

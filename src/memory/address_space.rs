@@ -28,10 +28,6 @@ impl AddressSpace {
         }
     }
 
-    pub fn upper_page_table(&self) -> PhysFrame {
-        self.upper_page_table
-    }
-
     pub unsafe fn activate(&self) {
         unsafe { Cr3::write(self.upper_page_table, Cr3Flags::empty()); }
     }
