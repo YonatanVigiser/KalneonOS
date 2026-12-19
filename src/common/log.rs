@@ -112,8 +112,13 @@ impl Log for Logger {
     fn log(&self, record: &Record) {
         if self.enabled(record.metadata()) {
             let mut message = LogRecord::new();
-            let _ = writeln!(message, "[{}: {}] {}: {}",
+            let _ = write!(message, "[{}: {}] {}: {}",
                 record.level(), uptime(), current_cpu().logical_id, record.args());
+            if message.push('\n').is_err() {
+                // Full: dropping the last char so the record still ends in a newline
+                message.pop();
+                let _ = message.push('\n');
+            }
             self.sender.send(message);
             self.pending.store(true, Ordering::Release);
             if self.auto_flush.load(Ordering::Acquire) {

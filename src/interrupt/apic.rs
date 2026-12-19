@@ -11,19 +11,24 @@ use x2apic::lapic::{LocalApic, LocalApicBuilder, TimerDivide, TimerMode};
 use x86_64::structures::paging::PageSize;
 
 use crate::arch::cpu::{CpuId, current_cpu};
+use crate::arch::idt::vectors::SYSCALL_VECTOR;
 use crate::common::mutex::debug_mutex::Mutex;
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
-use crate::interrupt::{CONTROLLER_ERROR_VECTOR, InterruptSlot, InterruptSourceState, SPURIOUS_VECTOR, TIMER_IRQ_VECTOR};
 use crate::memory::FrameSize;
 use crate::{memory::map_mmio_ptr, time::KernelDuration};
 
 use super::{
-    GlobalInterruptController, GlobalInterruptControllerError, GlobalInterruptSource, IpiSender, LocalInterruptController, LocalInterruptControllerError, LocalInterruptSource, LocalInterruptTarget
+    GlobalInterruptController, GlobalInterruptControllerError, GlobalInterruptSource,
+    LocalInterruptController, LocalInterruptControllerError, LocalInterruptSource, LocalInterruptTarget,
+    InterruptSlot, InterruptSourceState, IpiSender,
 };
 
-const LAPIC_MMIO_SIZE: usize = 0x1000;
-
 pub const IRQ_BASE: u8 = 0x30;
+pub const TIMER_IRQ_VECTOR: u8 = 0x30;
+pub const SPURIOUS_VECTOR: u8 = 0xFF;
+pub const CONTROLLER_ERROR_VECTOR: u8 = 0xFE;
+
+const LAPIC_MMIO_SIZE: usize = 0x1000;
 
 static LAPIC_PTR: AtomicUsize = AtomicUsize::new(0);
 
@@ -330,7 +335,7 @@ pub fn init_global(info: Apic) -> Arc<dyn GlobalInterruptController> {
     dev
 }
 
-const DURATION_PER_TIMER_INTERRUPT: KernelDuration = KernelDuration::from_nanos(10_000_000);
+const DURATION_PER_TIMER_INTERRUPT: KernelDuration = KernelDuration::from_micros(300);
 
 pub fn init_local() {
     let lapic_ptr = LAPIC_PTR.load(Ordering::Acquire);
@@ -409,7 +414,7 @@ impl LocalApicDevice {
         for i in 0..IRQ_BASE {
             dev.reserve(LocalInterruptSource(i as u32)).unwrap();
         }
-        for reserved_vector in [TIMER_IRQ_VECTOR, SPURIOUS_VECTOR, CONTROLLER_ERROR_VECTOR] {
+        for reserved_vector in [TIMER_IRQ_VECTOR, SPURIOUS_VECTOR, CONTROLLER_ERROR_VECTOR, SYSCALL_VECTOR] {
             dev.reserve(LocalInterruptSource(reserved_vector as u32)).unwrap();
         }
         dev

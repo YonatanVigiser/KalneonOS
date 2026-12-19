@@ -1,6 +1,5 @@
 pub mod apic;
 pub mod guard;
-pub mod handlers;
 
 use core::error::Error;
 use core::fmt::Display;
@@ -14,12 +13,8 @@ use alloc::vec::Vec;
 use futures_util::task::AtomicWaker;
 use spin::Once;
 
-use crate::arch::cpu::CpuId;
+use crate::arch::cpu::{CpuId, current_cpu};
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
-
-pub const SPURIOUS_VECTOR: u8 = 0xFF;
-pub const CONTROLLER_ERROR_VECTOR: u8 = 0xFE;
-pub const TIMER_IRQ_VECTOR: u8 = 0x30;
 
 static GLOBAL_INTERRUPT_CONTROLLER: Once<Arc<dyn GlobalInterruptController>> = Once::new();
 
@@ -62,6 +57,11 @@ pub fn set(enabled: bool) {
 #[inline(always)]
 pub fn are_enabled() -> bool {
     x86_64::instructions::interrupts::are_enabled()
+}
+
+pub fn dispatch_irq(source: LocalInterruptSource) {
+    let lic = current_cpu().local_interrupt_controller.get().expect("No local interrupt controller");
+    lic.enter_interrupt(source).expect("local interrupt controller handling failed");
 }
 
 pub trait IpiSender {

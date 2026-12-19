@@ -1,7 +1,3 @@
-use x86_64::registers::{
-    control::{Cr3, Cr3Flags},
-    model_specific::{Efer, EferFlags, Msr},
-};
 use x86_64::structures::paging::{
     FrameAllocator, Mapper, Page, PageSize, PageTable, PageTableFlags as Flags, PhysFrame,
     Size1GiB,
@@ -11,6 +7,8 @@ use x86_64::structures::paging::{
 use x86_64::{PhysAddr, VirtAddr};
 
 use crate::memory::{FrameSize, HHDM_START, map::MemoryMap};
+
+use super::hhdm_ptr;
 
 struct IdentityMapper;
 
@@ -28,6 +26,13 @@ pub unsafe fn init(
     let l4_ptr = l4_table_frame.start_address().as_u64() as *mut PageTable;
     unsafe {
         l4_ptr.write(PageTable::new());
+    }
+    // Allocate the kernel high half L3 level, so user address space can copy them
+    let l4_table = unsafe { &mut *l4_ptr };
+    for entry in l4_table.iter_mut().skip(256) {
+        let frame = allocator.allocate_frame().expect("Frame allocation failed");
+        unsafe { (frame.start_address().as_u64() as *mut PageTable).write(PageTable::new()) };
+        entry.set_frame(frame, Flags::PRESENT | Flags::WRITABLE);
     }
     let mut mapper = unsafe { MappedPageTable::new(&mut *l4_ptr, IdentityMapper) };
     let max_phys_frame = mmap.entires().last().unwrap().range.end.start_address();
@@ -83,25 +88,15 @@ pub unsafe fn init(
             Flags::PRESENT | Flags::GLOBAL | Flags::NO_EXECUTE | Flags::WRITABLE,
         );
     };
-    let l4_hhdm_ptr = (l4_table_frame.start_address().as_u64() + HHDM_START) as *mut PageTable;
+    let l4_hhdm_ptr = hhdm_ptr(l4_table_frame.start_address());
     (
         unsafe { OffsetPageTable::new(&mut *l4_hhdm_ptr, VirtAddr::new(HHDM_START)) },
         l4_table_frame,
     )
 }
 
-const MSR_PAT_ENTRY: u32 = 0x277;
-const PAT_VALUE: u64 = 0x0007010600070106;
-
-pub unsafe fn enable(l4_table_frame: PhysFrame) {
-    unsafe {
-        Efer::update(|flags| {
-            *flags |= EferFlags::NO_EXECUTE_ENABLE;
-        });
-        Msr::new(MSR_PAT_ENTRY).write(PAT_VALUE);
-        Cr3::write(l4_table_frame, Cr3Flags::empty());
-    }
-}
+pub const MSR_PAT_ENTRY: u32 = 0x277;
+pub const PAT_VALUE: u64 = 0x0007010600070106;
 
 unsafe fn map_section(
     mapper: &mut impl Mapper<FrameSize>,

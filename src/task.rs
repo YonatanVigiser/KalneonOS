@@ -1,5 +1,5 @@
 pub mod executor;
-pub mod scheduler;
+pub mod user;
 pub mod sleep;
 pub mod waker;
 

@@ -1,11 +1,21 @@
-use core::cell::{Cell, OnceCell};
+use core::cell::{Cell, OnceCell, UnsafeCell};
 use core::fmt::Display;
 
 use alloc::sync::Arc;
+use x86_64::structures::gdt::GlobalDescriptorTable;
+use x86_64::structures::tss::TaskStateSegment;
 use x86_64::{VirtAddr, registers::model_specific::GsBase};
+use x86_64::registers::control::{Cr0, Cr0Flags, Cr4, Cr4Flags, Efer, EferFlags};
+use x86_64::registers::model_specific::{LStar, Msr, SFMask, Star};
+use x86_64::registers::rflags::RFlags;
 
 use crate::interrupt::{IpiSender, LocalInterruptController};
+use crate::memory::paging::{MSR_PAT_ENTRY, PAT_VALUE};
 use crate::task::TaskId;
+
+use super::context::syscall_entry;
+use super::gdt::{KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
+use super::trap::TrapFrame;
 
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -24,8 +34,11 @@ pub struct CpuLocal {
     pub processor_uid: u32,
     pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
     pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
-    pub kernel_stack_top: Cell<u64>,
+    pub kernel_stack_top: Cell<usize>,
+    pub user_frame: Cell<*mut TrapFrame>,
     pub current_task_id: Cell<Option<TaskId>>,
+    pub(super) gdt: UnsafeCell<GlobalDescriptorTable>,
+    pub tss: UnsafeCell<TaskStateSegment>,
 }
 
 impl CpuLocal {
@@ -38,11 +51,14 @@ impl CpuLocal {
             ipi_sender: OnceCell::new(),
             kernel_stack_top: Cell::new(0),
             current_task_id: Cell::new(None),
+            gdt: UnsafeCell::new(GlobalDescriptorTable::new()),
+            tss: UnsafeCell::new(TaskStateSegment::new()),
+            user_frame: Cell::new(core::ptr::null_mut()),
         }
     }
 }
 
-pub static mut BSP_CPU_LOCAL: CpuLocal = CpuLocal::new(0, CpuId(0));
+pub(super) static mut BSP_CPU_LOCAL: CpuLocal = CpuLocal::new(0, CpuId(0));
 
 pub(super) unsafe fn install(local: *mut CpuLocal) {
     unsafe { (*local).self_ptr = local; }
@@ -59,5 +75,20 @@ pub fn current_cpu() -> &'static CpuLocal {
             options(nostack, preserves_flags, readonly)
         );
         &*ptr
+    }
+}
+
+/// Configure CPU flags
+pub(super) unsafe fn init() {
+    unsafe { 
+        Cr0::write(Cr0Flags::PROTECTED_MODE_ENABLE | Cr0Flags::EMULATE_COPROCESSOR | Cr0Flags::EXTENSION_TYPE
+            | Cr0Flags::NUMERIC_ERROR | Cr0Flags::WRITE_PROTECT | Cr0Flags::PAGING);
+        Cr4::write(Cr4Flags::PHYSICAL_ADDRESS_EXTENSION | Cr4Flags::MACHINE_CHECK_EXCEPTION | Cr4Flags::PAGE_GLOBAL);
+        Efer::write(EferFlags::SYSTEM_CALL_EXTENSIONS | EferFlags::LONG_MODE_ENABLE
+            | EferFlags::LONG_MODE_ACTIVE | EferFlags::NO_EXECUTE_ENABLE);
+        Msr::new(MSR_PAT_ENTRY).write(PAT_VALUE);
+        LStar::write(VirtAddr::from_ptr(syscall_entry as *const ()));
+        Star::write(USER_CODE_SELECTOR, USER_DATA_SELECTOR, KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR).unwrap();
+        SFMask::write(RFlags::INTERRUPT_FLAG | RFlags::DIRECTION_FLAG | RFlags::TRAP_FLAG | RFlags::ALIGNMENT_CHECK | RFlags::NESTED_TASK);
     }
 }

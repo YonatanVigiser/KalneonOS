@@ -11,7 +11,7 @@ ap_init:
   add eax, (idt - ap_init)
   lidt [eax]
 
-  mov eax, 10100000b  ; Set the PAE and PGE bit.
+  mov eax, 100000b  ; Set PAE
   mov cr4, eax
 
   mov eax, cs
@@ -26,14 +26,7 @@ ap_init:
   or eax, 0x00000900  ; Set the LME bit and NXE.
   wrmsr
 
-  mov ecx, 0x277 ; Read from the PAT MSR.
-  rdmsr
-
-  mov eax, 0x00070106 ; Set the PAT value
-  mov edx, 0x00070106
-  wrmsr
-
-  mov ebx, cr0        ; Activate long mode -
+  mov ebx, cr0        ; Activate long mode
   or ebx, 0x80000001  ; - by enabling paging and protection simultaneously.
   mov cr0, ebx
 
