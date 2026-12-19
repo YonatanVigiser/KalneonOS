@@ -3,31 +3,33 @@ use core::{
     task::{Context, Poll},
 };
 
-use crate::time::{KernelDuration, timer::Timer};
-
+use crate::time::{KernelDuration, KernelInstant, timer::Timer, uptime};
 
 #[must_use]
 pub struct Sleep {
-    duration: KernelDuration,
+    deadline: KernelInstant,
     registered: bool,
 }
 
-impl Sleep {
-    pub fn new(duration: KernelDuration) -> Self {
-        Self {
-            duration,
-            registered: false,
-        }
-    }
+pub fn sleep(duration: KernelDuration) -> Sleep {
+    sleep_until(uptime() + duration)
+}
+
+pub fn sleep_until(deadline: KernelInstant) -> Sleep {
+    Sleep { deadline, registered: false }
 }
 
 impl Future for Sleep {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let timer = Timer::new(self.deadline, cx.waker().clone());
+        if timer.expired() {
+            return Poll::Ready(());
+        }
         if !self.registered {
-            Timer::new(self.duration, cx.waker().clone()).register();
-            self.as_mut().registered = true;
+            timer.register();
+            self.registered = true;
         }
         Poll::Pending
     }

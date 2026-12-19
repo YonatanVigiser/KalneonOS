@@ -1,17 +1,11 @@
 use core::{cmp::Reverse, task::Waker};
 
-use alloc::collections::binary_heap::BinaryHeap;
-
-use crate::common::mutex::debug_mutex::Mutex;
-use crate::time::{KernelDuration, KernelInstant, uptime};
-
-static TIMERS: Mutex<BinaryHeap<Reverse<Timer>>> = Mutex::new(BinaryHeap::new());
-
+use crate::arch::cpu::current_cpu;
+use crate::interrupt::{InterruptListener, local_controller};
+use crate::time::{KernelInstant, uptime};
 
 #[derive(Debug)]
 pub struct Timer {
-    start: KernelInstant,
-    duration: KernelDuration,
     deadline: KernelInstant,
     waker: Waker,
 }
@@ -37,12 +31,8 @@ impl Ord for Timer {
 }
 
 impl Timer {
-    pub fn new(duration: KernelDuration, waker: Waker) -> Self {
-        let start = uptime();
-        let deadline = start.checked_add_duration(duration).expect("Overflow");
+    pub fn new(deadline: KernelInstant, waker: Waker) -> Self {
         Self {
-            start,
-            duration,
             deadline,
             waker,
         }
@@ -53,18 +43,24 @@ impl Timer {
     }
 
     pub fn register(self) {
-        TIMERS.lock().push(Reverse(self));
-    }
-
-    pub async fn wake_timers() {
-        loop {
-            let mut timers = TIMERS.lock();
-            while let Some(&Reverse(timer)) = timers.peek().as_ref() {
-                if !timer.expired() { break; }
-                let timer = timers.pop().expect("Shouldn't fail");
-                timer.0.waker.wake_by_ref();
-            }
-            crate::task::yield_now().await;
+        let deadline = self.deadline;
+        let mut timers = current_cpu().timers.borrow_mut();
+        let is_earliest = timers.peek().is_none_or(|Reverse(t)| deadline < t.deadline);
+        timers.push(Reverse(self));
+        if is_earliest {
+            local_controller().unwrap().set_deadline(Some(deadline));
         }
+    }
+}
+
+pub async fn expire_timers(mut listener: InterruptListener) {
+    loop {
+        listener.wait().await;
+        let mut timers = current_cpu().timers.borrow_mut();
+        let now = uptime();
+        while timers.peek().is_some_and(|Reverse(t)| t.deadline <= now) {
+            timers.pop().unwrap().0.waker.wake();
+        }
+        local_controller().unwrap().set_deadline(timers.peek().map(|Reverse(t)| t.deadline));
     }
 }

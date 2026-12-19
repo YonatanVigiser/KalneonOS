@@ -1,6 +1,8 @@
-use core::cell::{Cell, OnceCell, UnsafeCell};
+use core::cell::{Cell, OnceCell, RefCell, UnsafeCell};
+use core::cmp::Reverse;
 use core::fmt::Display;
 
+use alloc::collections::binary_heap::BinaryHeap;
 use alloc::sync::Arc;
 use x86_64::structures::gdt::GlobalDescriptorTable;
 use x86_64::structures::tss::TaskStateSegment;
@@ -12,6 +14,7 @@ use x86_64::registers::rflags::RFlags;
 use crate::interrupt::{IpiSender, LocalInterruptController};
 use crate::memory::paging::{MSR_PAT_ENTRY, PAT_VALUE};
 use crate::task::TaskId;
+use crate::time::timer::Timer;
 
 use super::context::syscall_entry;
 use super::gdt::{KERNEL_CODE_SELECTOR, KERNEL_DATA_SELECTOR, USER_CODE_SELECTOR, USER_DATA_SELECTOR};
@@ -34,6 +37,7 @@ pub struct CpuLocal {
     pub processor_uid: u32,
     pub local_interrupt_controller: OnceCell<Arc<dyn LocalInterruptController>>,
     pub ipi_sender: OnceCell<Arc<dyn IpiSender>>,
+    pub timers: RefCell<BinaryHeap<Reverse<Timer>>>,
     pub kernel_stack_top: Cell<usize>,
     pub user_frame: Cell<*mut TrapFrame>,
     pub current_task_id: Cell<Option<TaskId>>,
@@ -49,11 +53,12 @@ impl CpuLocal {
             processor_uid,
             local_interrupt_controller: OnceCell::new(),
             ipi_sender: OnceCell::new(),
+            timers: RefCell::new(BinaryHeap::new()),
             kernel_stack_top: Cell::new(0),
+            user_frame: Cell::new(core::ptr::null_mut()),
             current_task_id: Cell::new(None),
             gdt: UnsafeCell::new(GlobalDescriptorTable::new()),
             tss: UnsafeCell::new(TaskStateSegment::new()),
-            user_frame: Cell::new(core::ptr::null_mut()),
         }
     }
 }

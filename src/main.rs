@@ -52,7 +52,10 @@ pub extern "C" fn main(boot_magic: u32, boot_info_ptr: u32) -> ! {
 pub fn ap_main() -> ! {
     interrupt::enable();
     log::info!("Hello from core {}", current_cpu().logical_id);
-    task::executor::EXECUTOR.wait().run()
+    let executor = EXECUTOR.wait();
+    let listener = local_controller().unwrap().timer_slot().listen();
+    executor.spawn_in(Task::new(expire_timers(listener)).pin().with_name("Timers Waker"), current_cpu().logical_id);
+    executor.run()
 }
 
 use core::fmt::Write;
@@ -82,7 +85,9 @@ use crate::task::Task;
 
 use self::arch::cpu::current_cpu;
 use self::common::log::LOGGER;
+use self::interrupt::local_controller;
 use self::task::executor::EXECUTOR;
+use self::time::timer::expire_timers;
 
 pub fn halt_loop() -> ! {
     interrupt::disable();
