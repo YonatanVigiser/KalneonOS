@@ -34,7 +34,7 @@ pub extern "C" fn main(boot_magic: u32, boot_info_ptr: u32) -> ! {
     common::log::init_logger();
     log::info!("Heap was initilized");
     let boot_info = arch::init_boot(boot_magic, boot_info_ptr);
-    memory::init(&boot_info.mmap);
+    memory::init(&boot_info.mmap, boot_info.modules.iter().map(|m| m.frames()));
     let acpi = platform::acpi::init_platform_info(boot_info.rsdt_addr, boot_info.rsdt_revision);
     drivers::init_stage1();
     interrupt::init_global(&acpi.interrupt_model);

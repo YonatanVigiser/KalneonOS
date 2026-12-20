@@ -254,11 +254,11 @@ pub fn hhdm_ptr<T>(addr: PhysAddr) -> *mut T {
     (addr.as_u64() + HHDM_START) as *mut T
 }
 
-pub fn init(mmap: &MemoryMap) {
-    let mut allocator = frame_allocator::BitmapAllocator::from_memory_map(mmap);
+pub fn init(mmap: &MemoryMap, reserved: impl Iterator<Item = PhysFrameRange>) {
+    let mut allocator = frame_allocator::BitmapAllocator::from_memory_map(mmap, reserved);
     log::info!("Frame allocator was initilized");
     let (mapper, l4_table_frame) = unsafe { paging::init(&mut allocator, mmap) };
-    KERNEL_ADDRESS_SPACE.call_once(|| AddressSpace { upper_page_table: l4_table_frame });
+    KERNEL_ADDRESS_SPACE.call_once(|| AddressSpace::new(l4_table_frame) );
     let mut allocated_virtual_ranges = alloc::collections::VecDeque::new();
     allocated_virtual_ranges.push_back(Page::range(hhdm_range(mmap).end, kernel_range().start));
     allocated_virtual_ranges.push_back(Page::range(

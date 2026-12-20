@@ -15,6 +15,7 @@ use self::vga::VgaTextInfo;
 pub mod framebuffer;
 pub mod vga;
 
+#[derive(Debug)]
 pub enum DisplayInfo {
     Graphics(FramebufferInfo),
     Text(VgaTextInfo),

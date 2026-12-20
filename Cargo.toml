@@ -28,6 +28,8 @@ pc-keyboard = "0.9"
 bitflags = "2.13"
 embedded-graphics = "0.8"
 blinkcast = "0.2"
+elf = { version = "0.8", default-features = false, features = ["alloc", "to_str"] }
+thiserror = { version = "2", default-features = false }
 
 [patch.crates-io]
 x2apic = { git = "https://github.com/YonatanVigiser/x2apic-rs", branch = "master" }

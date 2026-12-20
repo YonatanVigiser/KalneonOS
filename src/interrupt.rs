@@ -1,8 +1,6 @@
 pub mod apic;
 pub mod guard;
 
-use core::error::Error;
-use core::fmt::Display;
 use core::future::poll_fn;
 use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use core::task::{Context, Poll};
@@ -12,6 +10,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use futures_util::task::AtomicWaker;
 use spin::Once;
+use thiserror::Error;
 
 use crate::arch::cpu::{CpuId, current_cpu};
 use crate::common::mutex::interrupt_safe_mutex::InterruptSafeMutex;
@@ -106,15 +105,22 @@ impl InterruptSlot {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum LocalInterruptControllerError {
+    #[error("invalid local interrupt source {0:?}")]
     InvalidLIS(LocalInterruptSource),
+    #[error("no free local interrupt sources")]
     OutOfSources,
+    #[error("local interrupt source is not allocated")]
     SourceNotAllocated,
+    #[error("local interrupt source {0:?} is reserved")]
     SourceReserved(LocalInterruptSource),
+    #[error("local interrupt source {0:?} is already in use")]
     AlreadyAllocated(LocalInterruptSource),
+    #[error("this controller cannot mask local sources")]
     MaskingNotSupported,
 }
+
 
 #[derive(Debug, Default, Clone)]
 pub enum InterruptSourceState {
@@ -231,15 +237,23 @@ impl Drop for InterruptListener {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum GlobalInterruptControllerError {
+    #[error("invalid global source: {0:?}")]
     InvalidGIS(GlobalInterruptSource),
+    #[error("no local interrupt controllers registered")]
     NoLocalInterruptControllers,
-    LocalInterruptControllerError(LocalInterruptControllerError),
+    #[error("local controller: {0}")]
+    LocalInterruptControllerError(#[from] LocalInterruptControllerError),
+    #[error("no local interrupt controller has a free source")]
     OutOfLocalSources,
+    #[error("global interrupt source {0:?} is non-maskable")]
     NonMaskableInterrupt(GlobalInterruptSource),
+    #[error("already routed to cpu {:?} source {:?}", .0.cpu_id, .0.local_source)]
     AlreadyRouted(LocalInterruptTarget),
+    #[error("global interrupt source {0:?} is not routed")]
     NotRouted(GlobalInterruptSource),
+    #[error("no local interrupt controller for the following {0:?}")]
     UnknownTarget(CpuId),
 }
 
@@ -265,51 +279,4 @@ pub trait GlobalInterruptController: Send + Sync {
     fn interrupt_target(&self, gis: GlobalInterruptSource) -> Option<LocalInterruptTarget>;
     fn interrupt_count(&self, gis: GlobalInterruptSource) -> Option<usize>;
     fn total_interrupt_count(&self) -> usize;
-}
-
-impl Display for LocalInterruptControllerError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::InvalidLIS(s) => write!(f, "invalid local interrupt source {}", s.0),
-            Self::OutOfSources => f.write_str("no free local interrupt sources"),
-            Self::SourceNotAllocated => f.write_str("local interrupt source is not allocated"),
-            Self::SourceReserved(s) => write!(f, "local interrupt source {} is reserved", s.0),
-            Self::AlreadyAllocated(s) => write!(f, "local interrupt source {} is already in use", s.0),
-            Self::MaskingNotSupported => f.write_str("this controller cannot mask local sources"),
-        }
-    }
-}
-
-impl Error for LocalInterruptControllerError {}
-
-impl Display for GlobalInterruptControllerError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        match self {
-            Self::InvalidGIS(s) => write!(f, "invalid global interrupt source {}", s.0),
-            Self::NoLocalInterruptControllers => f.write_str("no local interrupt controllers registered"),
-            Self::LocalInterruptControllerError(e) => write!(f, "local controller: {e}"),
-            Self::OutOfLocalSources => f.write_str("no local interrupt controller has a free source"),
-            Self::NonMaskableInterrupt(s) => write!(f, "global interrupt source {} is non-maskable", s.0),
-            Self::AlreadyRouted(t) => write!(
-                f, "already routed to cpu {:?} source {}", t.cpu_id, t.local_source.0
-            ),
-            Self::NotRouted(s) => write!(f, "global interrupt source {} is not routed", s.0),
-            Self::UnknownTarget(id) => write!(f, "no local interrupt controller for the following {:?}", id),
-        }
-    }
-}
-
-impl Error for GlobalInterruptControllerError {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::LocalInterruptControllerError(e) => Some(e),
-            _ => None,
-        }
-    }
-}
-
-impl From<LocalInterruptControllerError> for GlobalInterruptControllerError {
-    fn from(e: LocalInterruptControllerError) -> Self {
-        Self::LocalInterruptControllerError(e)
-    }
 }
