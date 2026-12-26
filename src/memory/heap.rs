@@ -19,7 +19,7 @@ impl OomHandler for KernelOomHandler {
     fn handle_oom(talc: &mut Talc<Self>, layout: core::alloc::Layout) -> Result<(), ()> {
         let needed_bytes = layout.size() + layout.align();
         let pages_needed = needed_bytes.div_ceil(FrameSize::SIZE as usize).max(HEAP_GROW_MIN_PAGES);
-        let range = allocate(pages_needed, HEAP_MEMORY_FLAGS).ok_or(())?;
+        let range = allocate(pages_needed, HEAP_MEMORY_FLAGS).map_err(|_| ())?;
         let base = range.start.start_address().as_mut_ptr::<u8>();
         let size = range.len() as usize * FrameSize::SIZE as usize;
         unsafe { talc.claim(Span::from_base_size(base, size))?; }

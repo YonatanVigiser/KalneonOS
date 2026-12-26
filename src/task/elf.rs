@@ -3,12 +3,10 @@ use elf::endian::AnyEndian;
 use elf::{ElfBytes, ParseError};
 use thiserror::Error;
 use x86_64::VirtAddr;
-use x86_64::structures::paging::{Mapper, Page, PageTableFlags};
-use x86_64::structures::paging::page::PageRange;
+use x86_64::structures::paging::{Page, PageTableFlags};
 
 use crate::arch::context::UserContext;
-use crate::memory::address_space::AddressSpace;
-use crate::memory::allocate_frame;
+use crate::memory::address_space::{AddressSpace, AddressSpaceError, USER_PAGE_RANGE};
 
 use super::user::UserTask;
 
@@ -26,30 +24,42 @@ pub enum LoadError {
     SegmentOutOfRange(VirtAddr),
     #[error("invalid virtual address {0:#x}")]
     InvalidVirtAddr(u64),
-    #[error("out of memory")]
-    OutOfMemory,
+    #[error("address space error {0}")]
+    AddressSpaceError(#[from] AddressSpaceError),
+    #[error("invalid segment size {0:?}")]
+    InvalidSegmentSize(u64),
 }
 
 const SUPPORTED_EMS: [u16; 1] = [EM_X86_64];
+const STACK_PAGES_SIZE: usize = 10;
 
 pub fn load(image: &[u8]) -> Result<UserTask, LoadError> {
     let elf = ElfBytes::<AnyEndian>::minimal_parse(image)?;
     if elf.ehdr.e_type != ET_EXEC { return Err(LoadError::UnsupportedType(elf.ehdr.e_type)); }
     let _ = VirtAddr::try_new(elf.ehdr.e_entry).map_err(|a| LoadError::InvalidVirtAddr(a.0))?;
     if !SUPPORTED_EMS.contains(&elf.ehdr.e_machine) { return Err(LoadError::UnsupportedMachine(elf.ehdr.e_machine)); }
-    let address_space = AddressSpace::new(allocate_frame().ok_or(LoadError::OutOfMemory)?);
+    let mut address_space = AddressSpace::new_user(USER_PAGE_RANGE)?;
     for segment in elf.segments().ok_or(LoadError::NoLoadableSegments)?.iter().filter(|s| s.p_type == PT_LOAD) {
+        if segment.p_memsz == 0 { continue; }
         let data = elf.segment_data(&segment)?;
-        let raw_flags = segment.p_flags & 0x8;
-        let flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
-        flags.set(PageTableFlags::WRITABLE, (raw_flags & PF_W) != 0);
-        flags.set(PageTableFlags::NO_EXECUTE, (raw_flags & PF_X) == 0);
-        let start = Page::containing_address(VirtAddr::try_new(segment.p_vaddr).map_err(|_| LoadError::InvalidVirtAddr(segment.p_vaddr))?);
-        let end = Page::containing_address(VirtAddr::try_new(segment.p_vaddr + segment.p_memsz).map_err(|_| LoadError::InvalidVirtAddr(segment.p_vaddr + segment.p_memsz))?);
-        if address_space.mapper().translate_page(end).is_ok() { return Err(LoadError::SegmentOutOfRange(start.start_address())); }
-        let pages = PageRange { start, end };
-        address_space.allocate(pages, flags);
-        address_space.write(start.start_address(), data);
+        if data.len() as u64 > segment.p_memsz { return Err(LoadError::InvalidSegmentSize(segment.p_memsz)); }
+        let mut flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE;
+        flags.set(PageTableFlags::WRITABLE, (segment.p_flags & PF_W) != 0);
+        flags.set(PageTableFlags::NO_EXECUTE, (segment.p_flags & PF_X) == 0);
+        let start = VirtAddr::try_new(segment.p_vaddr).map_err(|a| LoadError::InvalidVirtAddr(a.0))?;
+        let last = segment.p_vaddr.checked_add(segment.p_memsz - 1)
+            .and_then(|addr| VirtAddr::try_new(addr).ok())
+            .ok_or(LoadError::InvalidVirtAddr(segment.p_vaddr))?;
+        let first_page = Page::containing_address(start);
+        let last_page = Page::containing_address(last);
+        if first_page < address_space.managed_range().start || last_page >= address_space.managed_range().end {
+            return Err(LoadError::SegmentOutOfRange(start));
+        }
+        let range = Page::range(first_page, last_page + 1);
+        address_space.allocate_at(range, flags)?;
+        address_space.write(start, data).expect("Segment was just mapped");
     }
-    Ok(UserTask { ctx: UserContext::new(VirtAddr::new_unsafe(elf.ehdr.e_entry), stack_top), address_space })
+    let stack_flags = PageTableFlags::PRESENT | PageTableFlags::USER_ACCESSIBLE | PageTableFlags::WRITABLE | PageTableFlags::NO_EXECUTE;
+    let stack_top = address_space.allocate_stack(STACK_PAGES_SIZE, stack_flags)?;
+    Ok(UserTask { ctx: UserContext::new(VirtAddr::new_truncate(elf.ehdr.e_entry), stack_top), address_space })
 }

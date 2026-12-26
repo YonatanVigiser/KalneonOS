@@ -28,7 +28,7 @@ static AP_ACK: AtomicBool = AtomicBool::new(false);
 
 pub unsafe fn start(processor_info: &ProcessorInfo) {
     let code_frame = memory::allocate_frame_below(LOW_MEMORY_LIMIT).expect("Frame allocation failed");
-    memory::identity_map_frame(code_frame, PageTableFlags::PRESENT | PageTableFlags::GLOBAL);
+    memory::identity_map_frame(code_frame, PageTableFlags::PRESENT | PageTableFlags::GLOBAL).expect("Trampoline mapping failed");
     let dest = hhdm_ptr(code_frame.start_address());
     let copy_start = &raw const ap_init;
     let copy_end = &raw const ap_init_end;

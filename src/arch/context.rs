@@ -1,7 +1,7 @@
 use core::ptr::null_mut;
 
 use x86_64::VirtAddr;
-use x86_64::registers::control::Cr2;
+use x86_64::registers::control::{Cr2, Cr3};
 use x86_64::registers::model_specific::{FsBase, KernelGsBase};
 use x86_64::registers::rflags::RFlags;
 use x86_64::structures::idt::PageFaultErrorCode;
@@ -10,7 +10,6 @@ use x86_64::structures::tss::TaskStateSegment;
 use crate::arch::cpu::CpuLocal;
 use crate::arch::gdt::{USER_CODE_SELECTOR, USER_DATA_SELECTOR};
 use crate::interrupt::guard::InterruptGuard;
-use crate::memory::KERNEL_ADDRESS_SPACE;
 use crate::memory::address_space::AddressSpace;
 
 use super::cpu::current_cpu;
@@ -148,12 +147,13 @@ pub unsafe fn enter_user(ctx: &mut UserContext, address_space: &AddressSpace) ->
     ctx.frame.rflags = sanitize_user_flags(ctx.frame.rflags);
     FsBase::write(VirtAddr::new(ctx.fsbase));
     KernelGsBase::write(VirtAddr::new(ctx.gsbase));
+    let kernel_cr3 = Cr3::read();
     unsafe { address_space.activate(); }
     let frame_ptr = &raw mut ctx.frame;
     current_cpu().user_frame.set(frame_ptr);
     unsafe { enter_user_naked(frame_ptr) };
     current_cpu().user_frame.set(null_mut());
-    unsafe { KERNEL_ADDRESS_SPACE.get().unwrap().activate(); }
+    unsafe { Cr3::write(kernel_cr3.0, kernel_cr3.1); }
     ctx.fsbase = FsBase::read().as_u64();
     ctx.gsbase = KernelGsBase::read().as_u64();
     match ctx.frame.vector as u8 {
