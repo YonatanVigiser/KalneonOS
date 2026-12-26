@@ -21,7 +21,7 @@ pub struct BitmapAllocator {
 }
 
 impl BitmapAllocator {
-    pub fn from_memory_map(mmap: &MemoryMap) -> Self {
+    pub fn from_memory_map(mmap: &MemoryMap, reserved: impl Iterator<Item = PhysFrameRange>) -> Self {
         let total_frames = mmap
             .entires()
             .iter()
@@ -54,6 +54,9 @@ impl BitmapAllocator {
                 PhysFrame::from_index(1),
             ));
         } // Reserve the first physical page for BDA
+        for range in reserved {
+            unsafe { allocator.mark_as_allocated(range); }
+        }
         allocator
     }
 

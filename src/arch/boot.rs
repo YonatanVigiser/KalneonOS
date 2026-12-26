@@ -3,17 +3,36 @@ use crate::{drivers::display::DisplayInfo, memory::{
     map::{MemoryMap, TypedPhysFrameRange},
 }};
 use crate::common::traits::Indexable;
+use alloc::{string::String, vec::Vec};
 use multiboot2::{
     BootInformation, BootInformationHeader, MemoryArea, MemoryAreaType, MemoryAreaTypeId
 };
-use x86_64::PhysAddr;
+use x86_64::{PhysAddr, structures::paging::frame::PhysFrameRange};
 use x86_64::structures::paging::frame::PhysFrame;
 
+#[derive(Debug)]
+pub struct BootModule {
+    pub cmdline: String,
+    pub start: PhysAddr,
+    pub end: PhysAddr,
+}
+
+impl BootModule {
+    pub fn frames(&self) -> PhysFrameRange {
+        PhysFrame::range(
+            PhysFrame::containing_address(self.start),
+            PhysFrame::containing_address(self.end - 1) + 1,
+        )
+    }
+}
+
+#[derive(Debug)]
 pub struct BootInfo {
     pub mmap: MemoryMap,
     pub display: Option<DisplayInfo>,
     pub rsdt_addr: PhysAddr,
     pub rsdt_revision: u8,
+    pub modules: Vec<BootModule>,
 }
 
 impl From<MemoryAreaTypeId> for MemoryType {
@@ -61,12 +80,19 @@ pub fn load_boot_info(boot_magic: u32, boot_info_ptr: u32) -> BootInfo {
                 )
             }))
             .expect("No RSDP was passeed from bootloader!");
+        let modules: Vec<BootModule> = boot_info.module_tags().map(|tag| BootModule {
+            cmdline: tag.cmdline().expect("Boot module cmdline isn't valid UTF-8").into(),
+            start: PhysAddr::new(tag.start_address() as u64),
+            end: PhysAddr::new(tag.end_address() as u64),
+        }).collect();
+        log::info!("Boot modules: {:x?}", modules);
         let framebuffer = boot_info.framebuffer_tag().and_then(|res| res.ok()).map(|tag| { DisplayInfo::from(tag) });
         return BootInfo {
             mmap,
             display: framebuffer,
             rsdt_addr,
             rsdt_revision,
+            modules,
         };
     }
     panic!("No multiboot magic found!");

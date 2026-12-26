@@ -2,6 +2,7 @@ pub mod executor;
 pub mod user;
 pub mod sleep;
 pub mod waker;
+pub mod elf;
 
 use alloc::{boxed::Box, sync::Arc};
 use atomic_enum::atomic_enum;
